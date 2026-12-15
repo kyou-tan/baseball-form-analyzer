@@ -19,3 +19,12 @@
 - **OBP(120Hz)との関係**: 撮影が120fpsなので、実時間で120Hzのコマ列になる。OBP を間引く必要はなく、保存Hzは120のままでよい(未解決の問題「120fps超」は、この端末・このモードでは該当しない。240fpsなど別設定で撮る場合は再検討)
 - 動画の特徴: 889 は 99.6ms(約3コマ分)の間隔が4箇所ある(コマ落ちの可能性、実時間では約25ms)。890 は回転メタデータ(Display Matrix -180°=上下逆さ)が付いている。889 は回転なし。ステップ1で、コマ取り出し方式(requestVideoFrameCallback / WebCodecs)が回転を正しく扱うかを確認する
 - 要確認(ステップ1): HEVC(H.265)のブラウザ再生。スマホの Chrome は端末のデコーダーで再生できる見込みだが、開発PCの Chrome / Edge は環境によって HEVC を再生できない(未確認)。再生できない場合の対応(H.264への変換など)はステップ1で決める
+
+## 2026-12-16(ステップ1)
+- `@mediapipe/tasks-vision` 1.4.0 を追加(Apache-2.0、利用者承認)。Worker はモジュール形式で動かし、WASM は `vision_wasm_module_internal.*` を Vite の `?url` で配信する(CDN は使わない)
+- 姿勢推定モデル(.task)はリポジトリに入れず、Google の配布元(storage.googleapis.com/mediapipe-models/...)から実行時に読み込む(利用者の判断)。lite 5.8MB / full 9.4MB / heavy 30.7MB。同梱するかはステップ7で決める。ライセンスは Hugging Face の表記で Apache-2.0(モデルカード PDF の本文は未読)
+- MP4 のメタデータは依存を増やさず自作パーサー(`web/src/video/mp4.ts`)で読む。撮影fps(moov/meta の keys・ilst、float32)、コマの時刻表(stts/ctts)、編集リスト(elst)、回転(tkhd の行列)、キーフレーム(stss)
+- **コマの取り出しはシーク方式を標準にする**。コマの真ん中の時刻にシークし、requestVideoFrameCallback の mediaTime を時刻表と照合してコマ番号を決める。根拠: PC で mediaTime が時刻表と完全一致、取りこぼし 0。再生方式は低速再生でコマを飛ばした(rVFC は画面の更新に合わせて呼ばれるため、すべてのコマで呼ばれる保証がない)
+- WebCodecs による取り出しは実装しない(シーク方式で精度・速度とも足りたため)。スマホでシーク方式が遅すぎる場合に再検討する
+- 推論用の画像は長辺 960px に縮小して Worker に渡す(`CONFIG.pose.inputLongSide`、仮置き)
+- 回転メタデータ(890 の 180°)は、ブラウザが `<video>` の表示と `createImageBitmap(video)` の両方に反映するため、アプリ側で回す処理は不要(PC の Chrome・AQUOS sense10 の Chrome で骨格の重なりを確認)

@@ -1,4 +1,78 @@
 body {
   font-family: system-ui, sans-serif;
   margin: 1rem;
+  max-width: 960px;
+}
+h1 small {
+  font-size: 0.6em;
+  font-weight: normal;
+  color: #666;
+}
+h2 {
+  font-size: 1.1rem;
+  margin-top: 1.5rem;
+}
+section,
+details {
+  margin-bottom: 1rem;
+}
+.note {
+  color: #555;
+  font-size: 0.9em;
+}
+.err {
+  color: #c00;
+}
+.mono {
+  font-family: ui-monospace, monospace;
+  font-size: 0.85em;
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  margin: 0.4rem 0;
+}
+table.kv {
+  border-collapse: collapse;
+  font-size: 0.9em;
+  margin: 0.4rem 0;
+}
+table.kv th,
+table.kv td {
+  border: 1px solid #ddd;
+  padding: 0.2rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+table.kv th {
+  background: #f6f6f6;
+  font-weight: normal;
+  white-space: nowrap;
+}
+table.kv td {
+  word-break: break-all;
+}
+progress {
+  width: 240px;
+}
+.stage {
+  position: relative;
+  background: #000;
+  line-height: 0;
+}
+.stage video {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.stage canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+button {
+  padding: 0.3rem 0.7rem;
 }

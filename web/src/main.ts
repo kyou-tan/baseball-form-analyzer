@@ -1,6 +1,4 @@
 import './style.css'
+import { mountStep1 } from './ui/step1'
 
-document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
-  <h1>野球フォーム解析</h1>
-  <p>ステップ0: 開発環境の確認用ページです。</p>
-`
+mountStep1(document.querySelector<HTMLDivElement>('#app')!)
