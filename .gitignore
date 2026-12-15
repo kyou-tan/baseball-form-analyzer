@@ -11,6 +11,8 @@
 exports/
 *.pose.json
 *.analysis.json
+# Python で描いたグラフ(個人の動作データ)
+prep/out/
 
 # OBP の元データ(CC BY-NC-SA 4.0。再配布しない)
 prep/data/raw/*

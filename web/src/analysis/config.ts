@@ -44,4 +44,25 @@ export const CONFIG = {
     /** 再生方式で Worker の処理待ちがこのコマ数を超えたら一時停止する(仮置き) */
     playModeMaxQueue: 4,
   },
+  /** 平滑化(Python の prep/config.py と同じ値にする。JS への移植はステップ6) */
+  smoothing: {
+    /** この visibility 未満の点は欠損扱い(設計書の初期値 0.5。仮置き) */
+    visibilityMin: 0.5,
+    /** 線形補間で埋める欠損の最大の長さ(実時間 秒。仮置き) */
+    interpMaxGapSec: 0.1,
+    /**
+     * One Euro Filter(時間は実時間の秒、座標はピクセル)。既定値 1.0 / 0.0 / 1.0 では速い動きで約60ms遅れたため
+     * beta を 0.01 にした(2026-12-16 ステップ2、prep/tune_one_euro.py。仮置き)
+     */
+    oneEuro: { minCutoff: 1.0, beta: 0.01, dCutoff: 1.0 },
+    /** スケール(体幹長)を測る静止区間の長さ(実時間 秒。設計書の値) */
+    scaleWindowSec: 0.3,
+  },
+  export: {
+    /**
+     * 書き出す座標(x, y, z)の小数点以下の桁数。0〜1 の座標で 1e-5 は 1080px の 0.01px 相当。
+     * 推定の揺れ(数px)より十分細かい(仮置き)。visibility は 3 桁
+     */
+    coordDigits: 5,
+  },
 } as const

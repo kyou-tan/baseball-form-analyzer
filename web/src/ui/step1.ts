@@ -3,6 +3,7 @@
 import { CONFIG, type PoseModel } from '../analysis/config'
 import type { DelegatePreference, PoseFrame } from '../pose/messages'
 import { PoseClient, type ReadyInfo } from '../pose/poseClient'
+import { buildPoseExport, exportFileName } from '../pose/poseExport'
 import { drawSkeleton } from '../pose/skeleton'
 import { runPlayMode, runSeekMode, type FrameRecord, type RunStats } from '../video/extract'
 import { findFrameGaps, frameRange, median, nearestFrame, realTimeScale, seekTimeForFrame } from '../video/frames'
@@ -14,7 +15,7 @@ const f = (x: number, d = 1) => (Number.isFinite(x) ? x.toFixed(d) : '-')
 
 export function mountStep1(root: HTMLElement): void {
   root.innerHTML = `
-    <h1>野球フォーム解析 <small>ステップ1: 骨格表示の検証</small></h1>
+    <h1>野球フォーム解析 <small>ステップ1〜2: 骨格表示と座標の書き出し</small></h1>
     <p class="note">動画はこの端末の中だけで処理し、外部には送信しません。姿勢推定モデルは Google の配布元から読み込みます。</p>
 
     <details open><summary>1. 環境チェック</summary><div id="env">確認中…</div></details>
@@ -40,12 +41,17 @@ export function mountStep1(root: HTMLElement): void {
         <label>開始(ファイル時刻 秒) <input id="start" type="number" step="0.1" min="0" value="0" size="6"></label>
         <label>長さ(秒) <input id="len" type="number" step="0.5" min="0.1" value="3" size="5"></label>
         <button id="useCurrent">今の位置から</button>
+        <button id="useWhole">動画全体</button>
         <button id="run" disabled>推定する</button>
         <button id="abort" disabled>中止</button>
       </div>
       <progress id="progress" value="0" max="1"></progress> <span id="progressText"></span>
       <div id="worker"></div>
       <div id="stats"></div>
+      <div class="row">
+        <button id="export" disabled>座標を JSON に書き出す</button>
+        <span id="exportInfo" class="note">シーク方式で推定すると書き出せます(ファイル名は *.pose.json。コミットされません)</span>
+      </div>
     </section>
 
     <section>
@@ -75,7 +81,10 @@ export function mountStep1(root: HTMLElement): void {
   let client: PoseClient | null = null
   let ready: ReadyInfo | null = null
   let abort: AbortController | null = null
+  let fileName = ''
   const poses = new Map<number, PoseFrame>()
+  /** 最後にシーク方式で推定した結果(書き出し用) */
+  let lastRun: { ready: ReadyInfo; stats: RunStats; records: FrameRecord[] } | null = null
 
   // ---- 1. 環境チェック ----
   void checkEnvironment().then((items) => ($('env').innerHTML = renderEnvTable(items)))
@@ -84,6 +93,9 @@ export function mountStep1(root: HTMLElement): void {
   async function loadFile(file: File) {
     $('meta').textContent = '読み込み中…'
     poses.clear()
+    lastRun = null
+    $<HTMLButtonElement>('export').disabled = true
+    fileName = file.name
     try {
       info = await readMp4Info(file)
     } catch (e) {
@@ -187,6 +199,11 @@ export function mountStep1(root: HTMLElement): void {
   $('useCurrent').addEventListener('click', () => {
     $<HTMLInputElement>('start').value = video.currentTime.toFixed(2)
   })
+  $('useWhole').addEventListener('click', () => {
+    if (!info) return
+    $<HTMLInputElement>('start').value = '0'
+    $<HTMLInputElement>('len').value = String(Math.ceil(info.video.durationSec + 1))
+  })
 
   $('run').addEventListener('click', async () => {
     if (!info) return
@@ -204,6 +221,7 @@ export function mountStep1(root: HTMLElement): void {
       abort = new AbortController()
       const progress = $<HTMLProgressElement>('progress')
       progress.value = 0
+      const tStart = performance.now()
       const opts = {
         video,
         info: info.video,
@@ -215,12 +233,20 @@ export function mountStep1(root: HTMLElement): void {
         onFrame: (rec: FrameRecord, done: number, total: number) => {
           poses.set(rec.frameIndex, rec.pose)
           progress.value = done / total
-          $('progressText').textContent = `${done} / ${total} コマ`
+          const elapsed = (performance.now() - tStart) / 1000
+          const remain = done > 0 ? (elapsed / done) * (total - done) : NaN
+          $('progressText').textContent = `${done} / ${total} コマ(経過 ${f(elapsed, 0)} 秒、残り約 ${f(remain, 0)} 秒)`
         },
       }
       const mode = $<HTMLSelectElement>('mode').value
       const { records, stats } = mode === 'play' ? await runPlayMode(opts) : await runSeekMode(opts)
       renderStats(stats, records)
+      // 書き出しはシーク方式だけ(再生方式はコマを取りこぼすことがあるため)
+      lastRun = mode === 'seek' && ready ? { ready, stats, records } : null
+      $<HTMLButtonElement>('export').disabled = !lastRun
+      $('exportInfo').textContent = lastRun
+        ? `#${stats.firstFrame}〜#${stats.lastFrame} を書き出せます`
+        : '再生方式の結果は書き出しません(シーク方式で推定してください)'
       void showFrame(first)
     } catch (e) {
       $('stats').innerHTML = `<p class="err">${esc(String(e))}</p>`
@@ -230,6 +256,41 @@ export function mountStep1(root: HTMLElement): void {
     }
   })
   $('abort').addEventListener('click', () => abort?.abort())
+
+  // ---- 座標の書き出し(ステップ2) ----
+  $('export').addEventListener('click', async () => {
+    if (!info || !lastRun) return
+    const { ready: r, stats, records } = lastRun
+    const data = buildPoseExport({
+      fileName,
+      info,
+      displayWidth: video.videoWidth,
+      displayHeight: video.videoHeight,
+      model: r.model,
+      delegate: r.delegate,
+      firstFrame: stats.firstFrame,
+      lastFrame: stats.lastFrame,
+      poses: records.map((rec) => rec.pose),
+      missingFrames: stats.missing,
+    })
+    const name = exportFileName(fileName, r.model, stats.firstFrame, stats.lastFrame, info.video.frameCount)
+    const json = JSON.stringify(data)
+    const mb = f(json.length / 1e6, 1)
+    if (__DEV_SAVE_POSE__) {
+      // 開発サーバー(PC)では、リポジトリの exports/ に直接保存する
+      const res = await fetch(`/__dev/save-pose?name=${encodeURIComponent(name)}`, { method: 'POST', body: json })
+      $('exportInfo').textContent = res.ok ? `保存しました: exports/${name}(${mb} MB)` : `保存に失敗しました(${res.status})`
+      return
+    }
+    // それ以外(スマホなど)はファイルとしてダウンロードする
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = name
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    $('exportInfo').textContent = `ダウンロードしました: ${name}(${mb} MB)`
+  })
 
   function renderStats(s: RunStats, records: FrameRecord[]) {
     if (!info) return
