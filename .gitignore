@@ -1,0 +1,36 @@
+# 利用者の動画(リポジトリに入れない。テスト用動画もリポジトリ外に置く)
+*.mp4
+*.mov
+*.3gp
+*.m4v
+*.avi
+*.mkv
+*.webm
+
+# 書き出した解析結果JSON(個人の動作データ)。書き出し先は exports/ か *.pose.json / *.analysis.json にする
+exports/
+*.pose.json
+*.analysis.json
+
+# OBP の元データ(CC BY-NC-SA 4.0。再配布しない)
+prep/data/raw/*
+!prep/data/raw/.gitkeep
+
+# Python
+prep/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Node / Vite
+node_modules/
+web/dist/
+*.local
+
+# エディタ・OS・Claude Code のローカル設定
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.claude/settings.local.json
