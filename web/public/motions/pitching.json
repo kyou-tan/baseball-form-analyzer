@@ -1,0 +1,30 @@
+{
+  "motion": "pitching",
+  "label": "投球",
+  "keyframes": [
+    { "id": "peak_knee_height", "label": "足上げ最高点" },
+    { "id": "foot_plant", "label": "足着地" },
+    { "id": "ball_release", "label": "リリース" }
+  ],
+  "phases": [
+    { "id": "stride", "label": "踏み出し(足上げ最高点→足着地)", "from": "peak_knee_height", "to": "foot_plant" },
+    { "id": "acceleration", "label": "加速(足着地→リリース)", "from": "foot_plant", "to": "ball_release" }
+  ],
+  "series": [
+    { "id": "front_knee_angle", "label": "前足の膝角度", "unit": "度" },
+    { "id": "trunk_tilt", "label": "体幹の前傾(投球方向が正)", "unit": "度" }
+  ],
+  "features": [
+    { "id": "stride_length@foot_plant", "label": "踏み出し幅(足着地)", "unit": "体幹長比", "mode": "numeric", "joints": [27, 28] },
+    { "id": "front_knee_angle@foot_plant", "label": "前足の膝角度(足着地)", "unit": "度", "mode": "numeric", "joints": [23, 25, 27] },
+    { "id": "front_knee_angle@ball_release", "label": "前足の膝角度(リリース)", "unit": "度", "mode": "numeric", "joints": [23, 25, 27] },
+    { "id": "front_knee_extension", "label": "前足の膝の伸び(リリース − 足着地)", "unit": "度", "mode": "numeric", "joints": [23, 25, 27] },
+    { "id": "trunk_tilt@foot_plant", "label": "体幹の前傾(足着地)", "unit": "度", "mode": "numeric", "joints": [11, 12, 23, 24] },
+    { "id": "trunk_tilt@ball_release", "label": "体幹の前傾(リリース)", "unit": "度", "mode": "numeric", "joints": [11, 12, 23, 24] },
+    { "id": "foot_plant_to_release_ms", "label": "足着地からリリースまでの時間", "unit": "ms", "mode": "numeric", "joints": [] },
+    { "id": "elbow_angle@foot_plant", "label": "投げ腕の肘角度(足着地)", "unit": "度", "mode": "reference", "joints": [12, 14, 16] },
+    { "id": "elbow_angle@ball_release", "label": "投げ腕の肘角度(リリース)", "unit": "度", "mode": "reference", "joints": [12, 14, 16] },
+    { "id": "elbow_height@foot_plant", "label": "肘の高さ(足着地、肩より下が正)", "unit": "体幹長比", "mode": "reference", "joints": [11, 12, 14] },
+    { "id": "elbow_height@ball_release", "label": "肘の高さ(リリース、肩より下が正)", "unit": "体幹長比", "mode": "reference", "joints": [11, 12, 14] }
+  ]
+}

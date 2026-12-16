@@ -1,0 +1,152 @@
+// アプリの画面(ステップ6): 動画登録 → 解析・確認 → 比較。ホーム・履歴(IndexedDB)はステップ7。
+// 動画の <video> とその上に重ねる canvas は1組だけ作り、表示中の画面に移して使う。
+
+import { PoseRunner } from '../pose/pipeline'
+import { nearestFrame, seekTimeForFrame } from '../video/frames'
+import { readMp4Info } from '../video/mp4'
+import { $ } from './common'
+import { loadProfile, type Profile } from './profile'
+import { newSession, type Session } from './session'
+import { mountAnalyze } from './viewAnalyze'
+import { mountCompare } from './viewCompare'
+import { mountSetup } from './viewSetup'
+
+export type ViewName = 'setup' | 'analyze' | 'compare'
+
+export interface Stage {
+  root: HTMLDivElement
+  video: HTMLVideoElement
+  overlay: HTMLCanvasElement
+}
+
+export interface View {
+  /** 動画のコマが表示されたとき(コマ番号)。骨格を描き直す */
+  onFrame?(frame: number): void
+  /** 画面を離れるとき */
+  leave?(): void
+}
+
+export interface AppCtx {
+  session: Session
+  profile: Profile | null
+  runner: PoseRunner
+  stage: Stage
+  go(view: ViewName): void
+  setProfile(p: Profile): void
+  /** 動画を読み込む(MP4 の時刻表を読み、<video> に入れる) */
+  loadVideo(file: File): Promise<void>
+  /** 今表示しているコマの番号 */
+  currentFrame(): number
+  /** コマ番号 i を表示する */
+  showFrame(i: number): Promise<void>
+  /** 骨格を描き直す */
+  redraw(): void
+}
+
+const TABS: Array<[ViewName, string]> = [
+  ['setup', '1. 動画登録'],
+  ['analyze', '2. 解析・確認'],
+  ['compare', '3. 比較'],
+]
+
+export function mountApp(root: HTMLElement): void {
+  root.innerHTML = `
+    <header class="app-head">
+      <h1>野球フォーム解析 <small>投球(右投げ)・お手本と比較</small></h1>
+      <nav class="tabs">${TABS.map(([v, l]) => `<button data-view="${v}">${l}</button>`).join('')}</nav>
+    </header>
+    <main id="view"></main>
+    <footer class="note attribution">
+      お手本データ: <a href="https://github.com/drivelineresearch/openbiomechanics" target="_blank" rel="noopener">OpenBiomechanics Project</a>
+      (Driveline Baseball)を加工(真横から見た2Dへの投影・120Hz への間引き・平滑化)したもの。
+      ライセンス <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a>
+      (<a href="${import.meta.env.BASE_URL}references/LICENSE" target="_blank">LICENSE</a>・<a href="${import.meta.env.BASE_URL}references/README.md" target="_blank">出典と加工内容</a>)。
+      非営利の利用に限ります。アプリのコードは MIT ライセンス。動画と解析結果はこの端末の中だけで処理し、外部には送信しません
+      (姿勢推定モデルは Google の配布元から読み込みます)。
+      <a href="#/dev">開発用の検証画面</a>
+    </footer>
+  `
+  const viewRoot = $(root, '#view')
+  const stageRoot = document.createElement('div')
+  stageRoot.className = 'stage'
+  stageRoot.innerHTML = `<video playsinline muted preload="auto"></video><canvas></canvas>`
+  const stage: Stage = { root: stageRoot, video: $(stageRoot, 'video'), overlay: $(stageRoot, 'canvas') }
+
+  let current: View | null = null
+  let currentName: ViewName = 'setup'
+
+  const ctx: AppCtx = {
+    session: newSession(),
+    profile: loadProfile(),
+    runner: new PoseRunner(),
+    stage,
+    go(view) {
+      current?.leave?.()
+      stage.video.pause()
+      currentName = view
+      for (const b of root.querySelectorAll<HTMLButtonElement>('.tabs button')) b.classList.toggle('active', b.dataset.view === view)
+      viewRoot.innerHTML = ''
+      current = view === 'setup' ? mountSetup(viewRoot, ctx) : view === 'analyze' ? mountAnalyze(viewRoot, ctx) : mountCompare(viewRoot, ctx)
+      window.scrollTo(0, 0)
+    },
+    setProfile(p) {
+      ctx.profile = p
+    },
+    async loadVideo(file) {
+      const s = ctx.session
+      s.info = await readMp4Info(file)
+      if (s.videoUrl) URL.revokeObjectURL(s.videoUrl)
+      s.file = file
+      s.videoUrl = URL.createObjectURL(file)
+      if (!s.fileName) s.fileName = file.name
+      const loaded = new Promise<void>((resolve, reject) => {
+        stage.video.addEventListener('loadedmetadata', () => resolve(), { once: true })
+        stage.video.addEventListener('error', () => reject(new Error(`このブラウザでは再生できません(${stage.video.error?.message || stage.video.error?.code})`)), { once: true })
+      })
+      stage.video.src = s.videoUrl
+      await loaded
+    },
+    currentFrame() {
+      const info = ctx.session.info
+      if (!info) return 0
+      const pts = info.video.framePtsSec
+      const i = nearestFrame(pts, stage.video.currentTime).index
+      // コマの真ん中にシークしているので、currentTime を含むコマが今のコマ
+      return pts[i] > stage.video.currentTime && i > 0 ? i - 1 : i
+    },
+    async showFrame(i) {
+      const info = ctx.session.info
+      if (!info) return
+      const idx = Math.max(0, Math.min(info.video.frameCount - 1, i))
+      stage.video.pause()
+      const seeked = new Promise<void>((r) => stage.video.addEventListener('seeked', () => r(), { once: true }))
+      stage.video.currentTime = seekTimeForFrame(info.video.framePtsSec, info.video.frameDurSec, idx)
+      await seeked
+      current?.onFrame?.(idx)
+    },
+    redraw() {
+      if (ctx.session.info) current?.onFrame?.(ctx.currentFrame())
+    },
+  }
+
+  // 表示されたコマごとに、今の画面に骨格を描かせる
+  const onVideoFrame = (_now: number, meta: VideoFrameCallbackMetadata) => {
+    const info = ctx.session.info
+    if (info) current?.onFrame?.(nearestFrame(info.video.framePtsSec, meta.mediaTime).index)
+    stage.video.requestVideoFrameCallback(onVideoFrame)
+  }
+  stage.video.requestVideoFrameCallback(onVideoFrame)
+  new ResizeObserver(() => {
+    const dpr = window.devicePixelRatio || 1
+    const w = stage.video.clientWidth
+    const h = stage.video.clientHeight
+    stage.overlay.style.width = `${w}px`
+    stage.overlay.style.height = `${h}px`
+    stage.overlay.width = Math.round(w * dpr)
+    stage.overlay.height = Math.round(h * dpr)
+    ctx.redraw()
+  }).observe(stage.video)
+
+  for (const b of root.querySelectorAll<HTMLButtonElement>('.tabs button')) b.addEventListener('click', () => ctx.go(b.dataset.view as ViewName))
+  ctx.go(currentName)
+}

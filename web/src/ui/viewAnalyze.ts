@@ -1,0 +1,344 @@
+// 画面2: 解析・確認。設計書「画面設計」F5〜F7。
+//   - 2段解析をブラウザ内で進める(1段目: 動画全体を間引いて lite → 1球ずつに分割、2段目: 各球を全コマ heavy)
+//   - 分割した球の一覧、各球のキーフレーム(足上げ最高点・足着地・リリース)の確認と、コマ送りでの修正
+//   - 揺れの判定(参考値)と、球の除外・範囲の追加
+
+import { CONFIG } from '../analysis/config'
+import { parsePose } from '../analysis/poseData'
+import { KEY_EVENTS, type KeyEvent } from '../analysis/rep'
+import { segmentPose, stage1FrameStep, stage2Range } from '../analysis/segment'
+import { stage1Model, stage2Model } from '../pose/pipeline'
+import type { PoseExport } from '../pose/poseExport'
+import { drawSkeleton } from '../pose/skeleton'
+import { analysisFileName } from '../storage/analysisFile'
+import { parseFrameRanges } from '../video/frames'
+import type { AppCtx, View } from './app'
+import { $, esc, fmt, saveJson } from './common'
+import { makeRep, reanalyze, repStatus, toAnalysisFile, usableReps, type RepState } from './session'
+
+const KF_LABEL: Record<KeyEvent, string> = { peak_knee_height: '足上げ最高点', foot_plant: '足着地', ball_release: 'リリース' }
+
+/** 書き出し形式の i コマ目の点を、描画用の詰めた配列にする */
+function landmarksAt(data: PoseExport | null, frame: number): Float32Array | null {
+  if (!data) return null
+  const step = data.frame_step ?? 1
+  const off = frame - data.range.first_frame
+  if (off < 0 || off % step !== 0) return null
+  let fr = data.frames[off / step]
+  if (!fr || fr.i !== frame) fr = data.frames.find((x) => x.i === frame)!
+  if (!fr?.lm) return null
+  return Float32Array.from(fr.lm.flat())
+}
+
+export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
+  const s = ctx.session
+  const hasVideo = !!(s.file && s.info)
+  root.innerHTML = `
+    <section>
+      <h2>解析の進み具合</h2>
+      <div id="steps" class="mono"></div>
+      <progress id="progress" value="0" max="1"></progress> <span id="progressText" class="note"></span>
+      <div class="row"><button id="abort" disabled>中止</button><button id="rerun" ${hasVideo ? '' : 'disabled'}>最初から解析し直す</button></div>
+    </section>
+
+    <section>
+      <h2>球の一覧</h2>
+      <p class="note">行を選ぶと、下で動画とキーフレームを確かめられます。揺れが大きい球(参考値)と除外した球は、平均・比較に入れません。</p>
+      <div id="reps" class="scroll"></div>
+      <div class="row">
+        <button id="toCompare" class="primary">比較へ</button>
+        <button id="exportAnalysis">解析結果を書き出す</button>
+        <span id="exportMsg" class="note"></span>
+      </div>
+    </section>
+
+    <section id="editor" ${hasVideo ? '' : 'hidden'}>
+      <h2 id="editorTitle">動画</h2>
+      <div id="stageHost"></div>
+      <p id="noVideo" class="note" ${hasVideo ? 'hidden' : ''}>動画が読み込まれていません。「1. 動画登録」で同じ動画を選ぶと、コマを見ながら直せます。下のコマ番号で直すこともできます。</p>
+      <div class="row">
+        <button data-step="-10">◀◀ 10</button><button data-step="-1">◀ 1</button>
+        <button data-step="1">1 ▶</button><button data-step="10">10 ▶▶</button>
+        <label>コマ <input id="frameNo" type="number" step="1" size="7"></label>
+        <span class="note">← → で1コマ、Shift で10コマ</span>
+      </div>
+      <input type="range" id="seek" class="seekbar" step="1">
+      <div id="frameInfo" class="mono"></div>
+      <div class="row" id="kfButtons">
+        ${KEY_EVENTS.map((k) => `<button data-set="${k}">今のコマを「${KF_LABEL[k]}」にする</button>`).join('')}
+        <button id="resetKf">自動検出に戻す</button>
+      </div>
+      <div id="kfInfo" class="note"></div>
+    </section>
+
+    <details>
+      <summary>球を足す(自動の分割で見落とした球)</summary>
+      <p class="note">コマ番号の範囲を「1400-1700」のように入れる。足上げの前の静止から、投げ終わりまでを含める。</p>
+      <div class="row"><input id="addRange" size="16"><button id="addRep" ${hasVideo ? '' : 'disabled'}>この範囲を解析して足す</button></div>
+    </details>
+  `
+
+  let abort: AbortController | null = null
+  let selected: RepState | null = null
+  let editFrame = 0
+  const steps: string[] = []
+  const log = (line: string, replaceLast = false) => {
+    if (replaceLast) steps[steps.length - 1] = line
+    else steps.push(line)
+    $(root, '#steps').innerHTML = steps.map(esc).join('<br>')
+  }
+  const progress = (done: number, total: number, label: string, elapsedMs: number) => {
+    $<HTMLProgressElement>(root, '#progress').value = total ? done / total : 0
+    const remain = done > 0 ? (elapsedMs / done) * (total - done) / 1000 : NaN
+    $(root, '#progressText').textContent = `${label} ${done} / ${total} コマ(経過 ${fmt(elapsedMs / 1000, 0)} 秒、残り約 ${fmt(remain, 0)} 秒)`
+  }
+
+  // ---- 球の一覧 ----
+  function renderReps() {
+    const usable = usableReps(s).length
+    const rows = s.reps.map((r) => {
+      const a = r.analysis
+      const kf = (k: KeyEvent) => {
+        const f = a?.frames[k] ?? null
+        return f === null ? '—' : `<a href="#" data-jump="${r.no}:${f}">#${f}</a>${a?.manual[k] ? '<span class="tag">手修正</span>' : ''}`
+      }
+      const st = repStatus(r)
+      const shake = a ? `${fmt(a.shake.move, 3)}${a.shake.reference ? ' <span class="tag warn">参考値</span>' : ''}` : '—'
+      const notes = [...(a?.notes ?? []), ...(r.error ? [r.error] : [])]
+      return `<tr class="${selected === r ? 'sel' : ''} ${st ? 'muted' : ''}" data-no="${r.no}">
+        <td>${r.no}</td><td>#${r.range[0]}〜#${r.range[1]}${r.source === 'manual' ? '<span class="tag">手で追加</span>' : ''}</td>
+        ${KEY_EVENTS.map((k) => `<td>${kf(k)}</td>`).join('')}
+        <td>${a ? fmt(a.features['foot_plant_to_release_ms'], 0) : '—'}</td>
+        <td>${shake}</td>
+        <td><label><input type="checkbox" data-exclude="${r.no}" ${r.excluded ? 'checked' : ''}> 除外</label></td>
+        <td>${st ? esc(st) : '使う'}</td>
+        <td class="note">${esc(notes.join('、'))}${r.elapsedMs !== null ? ` 解析 ${fmt(r.elapsedMs / 1000, 0)}秒` : ''}</td></tr>`
+    })
+    $(root, '#reps').innerHTML = s.reps.length
+      ? `<table class="kv list"><tr><th>球</th><th>範囲</th>${KEY_EVENTS.map((k) => `<th>${KF_LABEL[k]}</th>`).join('')}<th>着地→リリース(ms)</th>
+         <th title="足上げ最高点の${CONFIG.shake.windowSec}秒前〜足上げで、軸足が動いた量(スケール比)。${CONFIG.shake.maxMove} を超えると参考値">揺れ</th><th></th><th>状態</th><th>メモ</th></tr>${rows.join('')}</table>
+         <p class="note">比較に使う球: ${usable} / ${s.reps.length}</p>`
+      : '<p class="note">まだ球がありません</p>'
+    for (const tr of root.querySelectorAll<HTMLTableRowElement>('#reps tr[data-no]')) {
+      tr.addEventListener('click', (e) => {
+        if ((e.target as HTMLElement).closest('input,a,label')) return
+        select(s.reps.find((r) => r.no === Number(tr.dataset.no))!)
+      })
+    }
+    for (const a of root.querySelectorAll<HTMLAnchorElement>('#reps a[data-jump]')) {
+      a.addEventListener('click', (e) => {
+        e.preventDefault()
+        const [no, f] = a.dataset.jump!.split(':').map(Number)
+        select(s.reps.find((r) => r.no === no)!, f)
+      })
+    }
+    for (const cb of root.querySelectorAll<HTMLInputElement>('#reps input[data-exclude]')) {
+      cb.addEventListener('change', () => {
+        s.reps.find((r) => r.no === Number(cb.dataset.exclude))!.excluded = cb.checked
+        renderReps()
+      })
+    }
+  }
+
+  // ---- 修正画面 ----
+  function select(rep: RepState, frame?: number) {
+    selected = rep
+    $(root, '#editor').hidden = false
+    $(root, '#editorTitle').textContent = `${rep.no}球目のキーフレーム(#${rep.range[0]}〜#${rep.range[1]})`
+    const seek = $<HTMLInputElement>(root, '#seek')
+    seek.min = String(rep.range[0])
+    seek.max = String(rep.range[1])
+    renderReps()
+    const f = frame ?? rep.analysis?.frames.foot_plant ?? rep.range[0]
+    void goto(f)
+    $(root, '#editor').scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  async function goto(f: number) {
+    if (!selected) return
+    editFrame = Math.max(selected.range[0], Math.min(selected.range[1], Math.round(f)))
+    if (hasVideo) await ctx.showFrame(editFrame)
+    else drawInfo(editFrame)
+  }
+
+  function drawInfo(frame: number) {
+    editFrame = frame
+    $<HTMLInputElement>(root, '#seek').value = String(frame)
+    $<HTMLInputElement>(root, '#frameNo').value = String(frame)
+    const a = selected?.analysis
+    const lines: string[] = []
+    if (selected) {
+      const i = frame - selected.range[0]
+      const t = selected.pose.tReal
+      const fp = a?.index.foot_plant
+      lines.push(`#${frame}  実時間 ${fmt(t[i], 3)} 秒` + (fp !== null && fp !== undefined ? `(足着地から ${fmt((t[i] - t[fp]) * 1000, 0)} ms)` : ''))
+      const here = KEY_EVENTS.filter((k) => a?.frames[k] === frame).map((k) => KF_LABEL[k])
+      if (here.length) lines.push(`このコマ: ${here.join('・')}`)
+      if (a?.detected.wristPassesHead !== null && a?.detected.wristPassesHead !== undefined) lines.push(`参考: 右手首が鼻より前に出た最初のコマ #${a.detected.wristPassesHead}`)
+    }
+    $(root, '#frameInfo').textContent = lines.join('  /  ')
+    if (a) {
+      $(root, '#kfInfo').innerHTML = KEY_EVENTS.map((k) => {
+        const auto = a.detected[k === 'peak_knee_height' ? 'peakKnee' : k === 'foot_plant' ? 'footPlant' : 'release']
+        return `${KF_LABEL[k]}: <a href="#" data-goto="${a.frames[k]}">#${a.frames[k] ?? '—'}</a>${a.manual[k] ? `(自動 #${auto ?? '—'} から手で修正)` : ''}`
+      }).join('  ')
+      for (const el of root.querySelectorAll<HTMLAnchorElement>('#kfInfo a[data-goto]')) {
+        el.addEventListener('click', (e) => {
+          e.preventDefault()
+          if (el.dataset.goto !== 'null') void goto(Number(el.dataset.goto))
+        })
+      }
+    } else $(root, '#kfInfo').textContent = selected?.error ?? ''
+  }
+
+  function setKeyframe(k: KeyEvent) {
+    if (!selected) return
+    selected.overrides = { ...selected.overrides, [k]: editFrame }
+    reanalyze(selected)
+    renderReps()
+    drawInfo(editFrame)
+  }
+
+  for (const b of root.querySelectorAll<HTMLButtonElement>('[data-step]')) b.addEventListener('click', () => void goto(editFrame + Number(b.dataset.step)))
+  for (const b of root.querySelectorAll<HTMLButtonElement>('[data-set]')) b.addEventListener('click', () => setKeyframe(b.dataset.set as KeyEvent))
+  $(root, '#resetKf').addEventListener('click', () => {
+    if (!selected) return
+    selected.overrides = {}
+    reanalyze(selected)
+    renderReps()
+    drawInfo(editFrame)
+  })
+  $<HTMLInputElement>(root, '#seek').addEventListener('input', (e) => void goto(Number((e.target as HTMLInputElement).value)))
+  $<HTMLInputElement>(root, '#frameNo').addEventListener('change', (e) => void goto(Number((e.target as HTMLInputElement).value)))
+  const onKey = (e: KeyboardEvent) => {
+    const t = e.target as HTMLElement | null
+    if (!selected || (t && (t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || (t.tagName === 'INPUT' && (t as HTMLInputElement).type !== 'range')))) return
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault()
+      void goto(editFrame + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1))
+    }
+  }
+  document.addEventListener('keydown', onKey)
+
+  if (hasVideo) $(root, '#stageHost').append(ctx.stage.root)
+
+  // ---- 解析の実行 ----
+  async function runRep(range: [number, number], source: 'auto' | 'manual', label: string): Promise<void> {
+    const t0 = performance.now()
+    const { data } = await ctx.runner.run({
+      video: ctx.stage.video,
+      info: s.info!,
+      fileName: s.fileName,
+      model: stage2Model(),
+      first: range[0],
+      last: range[1],
+      step: 1,
+      signal: abort!.signal,
+      onProgress: (p) => progress(p.done, p.total, label, p.elapsedMs),
+    })
+    const no = Math.max(0, ...s.reps.map((r) => r.no)) + 1
+    s.reps.push(makeRep(no, data, source, performance.now() - t0))
+    s.reps.sort((a, b) => a.range[0] - b.range[0])
+    renderReps()
+  }
+
+  async function runAll() {
+    if (!s.info || !s.file) return
+    abort = new AbortController()
+    $<HTMLButtonElement>(root, '#abort').disabled = false
+    $<HTMLButtonElement>(root, '#rerun').disabled = true
+    steps.length = 0
+    s.reps = []
+    selected = null
+    $(root, '#editorTitle').textContent = '動画(解析中はコマを順に表示します)'
+    renderReps()
+    const t0 = performance.now()
+    try {
+      const fc = s.info.video.frameCount
+      const step = stage1FrameStep(s.info.captureFps ?? s.info.video.fileFps)
+      log(`モデル(${stage1Model()})を準備中…`)
+      await ctx.runner.ensure(stage1Model())
+      log(`1段目: 動画全体を ${step} コマごとに ${stage1Model()} で推定中…(推論 ${ctx.runner.ready?.delegate})`, true)
+      const t1 = performance.now()
+      const { data } = await ctx.runner.run({
+        video: ctx.stage.video, info: s.info, fileName: s.fileName, model: stage1Model(), first: 0, last: fc - 1, step, signal: abort.signal,
+        onProgress: (p) => progress(p.done, p.total, '1段目', p.elapsedMs),
+      })
+      s.stage1 = data
+      s.stage1Ms = performance.now() - t1
+      const pose1 = parsePose(data)
+      const { segments } = segmentPose(pose1)
+      s.segments = segments
+      const accepted = segments.filter((x) => x.accepted)
+      log(`1段目: ${fmt(s.stage1Ms / 1000, 0)} 秒。${accepted.length} 球を見つけました` +
+        (segments.length > accepted.length ? `(外した候補 ${segments.length - accepted.length}: ${segments.filter((x) => !x.accepted).map((x) => `#${x.startFrame}〜 ${x.reason}`).join('、')})` : ''), true)
+      if (!accepted.length) throw new Error('球が見つかりませんでした。撮り方(真横・全身・投げる前に止まる)を確かめてください')
+      log(`2段目のモデル(${stage2Model()})を準備中…(初回は約 31MB のダウンロード)`)
+      await ctx.runner.ensure(stage2Model())
+      log(`2段目: 各球を全コマ ${stage2Model()} で推定(推論 ${ctx.runner.ready?.delegate})`, true)
+      for (const [k, seg] of accepted.entries()) {
+        const range = stage2Range(seg, pose1.fpsReal, fc)
+        log(`  ${k + 1}/${accepted.length} 球目 #${range[0]}〜#${range[1]} を推定中…`)
+        await runRep(range, 'auto', `2段目 ${k + 1}/${accepted.length} 球目`)
+        const last = s.reps.find((r) => r.range[0] === range[0])!
+        log(`  ${k + 1}/${accepted.length} 球目 #${range[0]}〜#${range[1]}: ${fmt(last.elapsedMs! / 1000, 0)} 秒${last.error ? `(解析できない: ${last.error})` : ''}`, true)
+      }
+      const per = s.reps.map((r) => r.elapsedMs ?? 0)
+      log(`完了: 全体 ${fmt((performance.now() - t0) / 1000, 0)} 秒(1段目 ${fmt(s.stage1Ms / 1000, 0)} 秒、2段目 1球あたり平均 ${fmt(per.reduce((a, b) => a + b, 0) / per.length / 1000, 0)} 秒)`)
+    } catch (e) {
+      log(e instanceof DOMException && e.name === 'AbortError' ? '中止しました' : `エラー: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      abort = null
+      $<HTMLButtonElement>(root, '#abort').disabled = true
+      $<HTMLButtonElement>(root, '#rerun').disabled = !hasVideo
+      $(root, '#progressText').textContent = ''
+    }
+  }
+
+  $(root, '#abort').addEventListener('click', () => abort?.abort())
+  $(root, '#rerun').addEventListener('click', () => void runAll())
+  $(root, '#addRep').addEventListener('click', async () => {
+    if (!s.info) return
+    try {
+      const ranges = parseFrameRanges($<HTMLInputElement>(root, '#addRange').value, s.info.video.frameCount)
+      abort = new AbortController()
+      $<HTMLButtonElement>(root, '#abort').disabled = false
+      for (const r of ranges) {
+        log(`手で足した範囲 #${r[0]}〜#${r[1]} を推定中…`)
+        await runRep(r, 'manual', '追加')
+        log(`手で足した範囲 #${r[0]}〜#${r[1]}: 完了`, true)
+      }
+    } catch (e) {
+      log(`エラー: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      abort = null
+      $<HTMLButtonElement>(root, '#abort').disabled = true
+    }
+  })
+  $(root, '#toCompare').addEventListener('click', () => ctx.go('compare'))
+  $(root, '#exportAnalysis').addEventListener('click', async () => {
+    $(root, '#exportMsg').textContent = await saveJson(analysisFileName(s.fileName || 'video'), toAnalysisFile(s))
+  })
+
+  renderReps()
+  if (s.reps.length) {
+    log(`${s.reps.length} 球(${s.stage1Ms !== null ? '解析済み' : '読み込んだ結果'})`)
+    select(s.reps[0])
+  } else if (hasVideo) void runAll()
+  else log('動画がありません。「1. 動画登録」で動画を選んでください')
+
+  return {
+    onFrame(frame) {
+      const ov = ctx.stage.overlay
+      const c = ov.getContext('2d')!
+      c.clearRect(0, 0, ov.width, ov.height)
+      const lm = selected && frame >= selected.range[0] && frame <= selected.range[1] ? landmarksAt(selected.data, frame) : abort ? null : landmarksAt(s.stage1, frame)
+      if (lm) drawSkeleton(c, lm, ov.width, ov.height, CONFIG.draw.minVisibility)
+      if (selected && !abort) drawInfo(frame)
+    },
+    leave() {
+      abort?.abort()
+      document.removeEventListener('keydown', onKey)
+    },
+  }
+}

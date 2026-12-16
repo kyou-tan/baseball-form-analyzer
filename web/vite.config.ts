@@ -4,7 +4,8 @@ import { defineConfig, loadEnv, searchForWorkspaceRoot, type Plugin } from 'vite
 
 // 書き出した座標 JSON の保存先(リポジトリ直下の exports/。.gitignore で除外済み)
 const EXPORT_DIR = resolve(__dirname, '..', 'exports')
-const SAVE_NAME = /^[\w\-.]+\.pose\.json$/
+// 名前は .gitignore で除外される *.pose.json(座標)と *.analysis.json(解析結果、ステップ6)だけ受け付ける
+const SAVE_NAME = /^[\w\-.]+\.(pose|analysis)\.json$/
 
 /**
  * 開発時だけ、画面から書き出した座標 JSON を PC の exports/ に保存する(ステップ2)。

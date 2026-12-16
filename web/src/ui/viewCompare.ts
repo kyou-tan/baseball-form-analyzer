@@ -1,0 +1,434 @@
+// 画面3: 比較。設計書「画面設計」F8〜F10・F12。
+//   上: 自分の動画(骨格付き)とお手本の平均骨格の同期再生(重ねる / 並べる、コマ送り・スロー、球の切り替え)
+//   中: まず見るべき点(上位3つ)、再現性の課題、全指標の平均とばらつき、球ごとの値・揺れ
+//   下: 角度の時系列(自分とお手本の平均・幅)
+// 時間合わせはキーフレーム(足上げ最高点・足着地・リリース)の間を直線で伸び縮み(decisions.md ステップ5)。
+// お手本の骨格は、腰の中点と体幹長(スケール)で自分に合わせて拡大縮小する(設計書「画面設計」)。
+
+import { angleSeries, type SeriesName } from '../analysis/angles'
+import { alignRep, compareFeatures, meanFrameAt, phaseDifferences, topItems, type FeatureComparison } from '../analysis/compare'
+import { CONFIG } from '../analysis/config'
+import { hipMid } from '../analysis/points'
+import { selectReferences, type ReferenceSelection } from '../analysis/references'
+import { KEY_EVENTS } from '../analysis/rep'
+import type { AppCtx, View } from './app'
+import { $, esc, fitCanvas, fmt, fmtUnit, signed } from './common'
+import { drawGraph, drawPts } from './draw'
+import { repStatus, usableReps, type RepState } from './session'
+
+const OWN = '#ff8c1a'
+const OWN_LEFT = '#3fa9f5'
+const REF = '#ffe14d'
+const REF_ON_WHITE = '#555'
+
+interface Aligned {
+  rep: RepState
+  tCommon: Float64Array
+}
+
+export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
+  const s = ctx.session
+  const hasVideo = !!(s.file && s.info)
+  root.innerHTML = `
+    <section id="refInfo"><p class="note">お手本を準備中…</p></section>
+    <section>
+      <h2>同期再生</h2>
+      <div class="row">
+        <label>球 <select id="rep"></select></label>
+        <label>表示 <select id="mode"><option value="overlay">重ねる</option><option value="side">並べる</option></select></label>
+        <label>速度 <select id="speed"><option>0.1</option><option>0.25</option><option selected>0.5</option><option>1</option></select></label>
+        <button id="play">再生 / 停止</button>
+        <button data-step="-1">◀ 1</button><button data-step="1">1 ▶</button>
+        <span class="legend"><span style="color:${OWN}">━ 自分</span> <span class="refkey">┅ お手本の平均</span> <span style="color:#e0245e">◯ 差の大きい関節</span></span>
+      </div>
+      <input type="range" id="seek" class="seekbar" step="1" min="0">
+      <div class="playback">
+        <div id="stageHost" class="pane"></div>
+        <canvas id="side" class="pane side"></canvas>
+      </div>
+      <div id="playInfo" class="mono"></div>
+      <p class="note">${hasVideo ? '' : '動画が読み込まれていないので、骨格だけを表示します(「1. 動画登録」で同じ動画を選ぶと重ねて表示できます)。'}
+      お手本は腰の中点を自分に合わせ、体幹長で拡大縮小しています。速度はスロー動画のファイル上の速さに対する倍率です。</p>
+    </section>
+    <section id="results"></section>
+    <section>
+      <h2>角度の時系列</h2>
+      <p class="note">横軸は足着地を 0 とした時間(お手本の平均のキーフレームに合わせて伸び縮み)。灰色の帯はお手本 ${CONFIG.compare.nWidth} 名の平均 ± 標準偏差、点線はお手本 ${CONFIG.compare.nMean} 名の平均。太線が選んだ球、細線がほかの球。</p>
+      <canvas id="g_front_knee_angle" class="graph"></canvas>
+      <canvas id="g_trunk_tilt" class="graph"></canvas>
+    </section>
+    <section>
+      <h2>記録(任意)</h2>
+      <div class="row">
+        <label>球速 <input id="speedKmh" type="number" min="0" max="200" step="0.1" size="6" value="${s.speedKmh ?? ''}"> km/h</label>
+        <label>メモ <input id="memo" size="30" value="${esc(s.memo)}"></label>
+      </div>
+      <p class="note">入力しなくても比較はできます。「解析結果を書き出す」で一緒に保存されます(推移のグラフはステップ7)。</p>
+    </section>
+  `
+  $<HTMLInputElement>(root, '#speedKmh').addEventListener('change', (e) => {
+    const v = Number((e.target as HTMLInputElement).value)
+    s.speedKmh = (e.target as HTMLInputElement).value === '' || !(v > 0) ? null : v
+  })
+  $<HTMLInputElement>(root, '#memo').addEventListener('change', (e) => (s.memo = (e.target as HTMLInputElement).value))
+
+  const side = $<HTMLCanvasElement>(root, '#side')
+  if (hasVideo) $(root, '#stageHost').append(ctx.stage.root)
+  else $(root, '#stageHost').hidden = true
+
+  let sel: ReferenceSelection | null = null
+  let aligned: Aligned[] = []
+  let cur: Aligned | null = null
+  let k = 0
+  let highlight: number[] = []
+  let timer = 0
+
+  // ---- 準備 ----
+  async function prepare() {
+    if (!ctx.profile) {
+      $(root, '#refInfo').innerHTML = '<p class="err">身長・体重が登録されていません。「1. 動画登録」で登録してください。</p>'
+      return
+    }
+    const withAnalysis = s.reps.filter((r) => r.analysis)
+    if (!withAnalysis.length) {
+      $(root, '#refInfo').innerHTML = '<p class="err">比較できる球がありません。「2. 解析・確認」で解析してください。</p>'
+      return
+    }
+    try {
+      sel = await selectReferences(ctx.profile.heightCm / 100, ctx.profile.massKg, s.motion, new Set(ctx.profile.excludedRefs))
+    } catch (e) {
+      $(root, '#refInfo').innerHTML = `<p class="err">${esc(e instanceof Error ? e.message : String(e))}</p>`
+      return
+    }
+    aligned = []
+    for (const r of withAnalysis) {
+      try {
+        aligned.push({ rep: r, tCommon: alignRep(r.analysis!.t, r.analysis!.index, sel.motion) })
+      } catch {
+        /* 時間合わせできない球(リリースがないなど)は同期再生から外す */
+      }
+    }
+    renderRefInfo()
+    renderResults()
+    const usable = new Set(usableReps(s))
+    $(root, '#rep').innerHTML = aligned
+      .map((a, i) => `<option value="${i}">${a.rep.no}球目${usable.has(a.rep) ? '' : `(${esc(repStatus(a.rep))})`}</option>`)
+      .join('')
+    if (aligned.length) void selectRep(Math.max(0, aligned.findIndex((a) => usable.has(a.rep))))
+  }
+
+  function renderRefInfo() {
+    if (!sel || !ctx.profile) return
+    const p = sel.population
+    const near = sel.meanPlayers
+    const far = near.length && near[0].distance > 1
+    $(root, '#refInfo').innerHTML = `
+      <h2>お手本</h2>
+      <p>あなた: 身長 ${fmt(ctx.profile.heightCm, 1)}cm・体重 ${fmt(ctx.profile.massKg, 1)}kg。お手本は体格の近い OBP の選手 ${near.length} 名の平均
+      (幅は ${sel.widthPlayers.length} 名のばらつき)。</p>
+      <div class="scroll"><table class="kv"><tr><th>選手</th><th>身長cm</th><th>体重kg</th><th>球速km/h</th><th>レベル</th><th>距離</th></tr>
+      ${near.map((r) => `<tr><td>${esc(r.entry.id)}</td><td>${fmt(r.entry.height_m * 100, 1)}</td><td>${fmt(r.entry.mass_kg, 1)}</td>
+        <td>${fmt(r.entry.speed_mph * 1.609, 1)}</td><td>${esc(r.entry.level)}</td><td>${fmt(r.distance, 2)}</td></tr>`).join('')}</table></div>
+      ${far ? `<p class="warn">OBP(${p.n} 人、身長 ${fmt(p.heightMin * 100, 0)}〜${fmt(p.heightMax * 100, 0)}cm、主に大学生)には体格の近い選手がいません(最も近い選手でも距離 ${fmt(near[0].distance, 2)})。差は目安として見てください。</p>` : ''}`
+  }
+
+  function renderResults() {
+    if (!sel) return
+    const usable = usableReps(s)
+    const out: string[] = []
+    const nRef = s.reps.filter((r) => r.analysis?.shake.reference).length
+    out.push(`<h2>結果(比較に使った球: ${usable.length} / ${s.reps.length})</h2>`)
+    if (nRef) out.push(`<p class="warn">揺れが大きい球 ${nRef} 球を「参考値」として平均から外しました(足上げの前に軸足が動いた。手持ち撮影の揺れのおそれ)。</p>`)
+    if (!usable.length) {
+      out.push('<p class="err">比較に使える球がありません。</p>')
+      $(root, '#results').innerHTML = out.join('')
+      return
+    }
+    const comps = compareFeatures(usable.map((r) => r.analysis!.features), sel.stats, sel.correlations, s.motion.features)
+    const top = topItems(comps, CONFIG.compare.topN)
+    highlight = [...new Set(top.flatMap((c) => c.def.joints))]
+    const issues = comps.filter((c) => c.repeatIssue)
+    const cc = CONFIG.compare
+
+    out.push(`<h3>まず見るべき点</h3>`)
+    if (!top.length) out.push(`<p>なし(球速と関係のある指標は、すべてお手本の幅の内側 = 差なし)</p>`)
+    else {
+      out.push('<ol class="top">' + top.map((c) => topCard(c)).join('') + '</ol>')
+    }
+    out.push(`<p class="note">順位は「球速との関係の強さ |r| × お手本との差の大きさ |z|」(z = 差 ÷ お手本の幅)。|r| < ${cc.minAbsR} の指標と参考の指標は順位づけに使いません。
+      相関は主に大学生の選手 100 人の集団での傾向で、因果関係を示すものではありません。
+      また OBP は光学式マーカーの 3D 計測、このアプリはスマホ映像からの 2D 推定なので、角度に系統的なずれが出ることがあります。差は目安として見てください。</p>`)
+
+    out.push(`<h3>再現性の課題</h3>`)
+    out.push(issues.length
+      ? `<p class="note">球ごとのばらつきが、お手本の幅の ${cc.repeatSdRatio} 倍を超える指標。お手本との差より先に、毎回同じように動けているかを見てください。</p><ul>` +
+        issues.map((c) => `<li>${esc(c.def.label)}${c.def.mode === 'reference' ? '(参考)' : ''}: ばらつき ${fmtUnit(c.ownSd, c.def.unit)} / お手本の幅 ${fmtUnit(c.refSd, c.def.unit)} ${esc(c.def.unit)}</li>`).join('') + '</ul>'
+      : `<p>なし${usable.length < 2 ? '(2球以上で判定します)' : ''}</p>`)
+
+    out.push(`<h3>全指標</h3><div class="scroll"><table class="kv list"><tr><th>指標</th><th>あなた(平均 ± ばらつき)</th><th>お手本(平均・幅)</th><th>z</th><th>球速との相関 r</th><th>判定</th></tr>`)
+    for (const c of comps) {
+      const tags: string[] = []
+      if (c.def.mode === 'reference') tags.push('参考')
+      else if (!c.rankable) tags.push('球速との関係が弱い')
+      if (c.repeatIssue) tags.push('再現性')
+      tags.push(...c.notes)
+      const verdict = c.noDiff ? '差なし' : Number.isFinite(c.z) ? (c.z > 0 ? 'お手本より大きい' : 'お手本より小さい') : '—'
+      out.push(`<tr class="${top.includes(c) ? 'hot' : ''}"><td>${esc(c.def.label)} <span class="note">${esc(c.def.unit)}</span></td>
+        <td>${fmtUnit(c.ownMean, c.def.unit)} ± ${fmtUnit(c.ownSd, c.def.unit)}</td><td>${fmtUnit(c.refMean, c.def.unit)}・${fmtUnit(c.refSd, c.def.unit)}</td>
+        <td>${signed(c.z)}</td><td>${signed(c.r)}</td><td>${verdict}${tags.length ? `<br><span class="note">${esc(tags.join('・'))}</span>` : ''}</td></tr>`)
+    }
+    out.push('</table></div>')
+
+    // 球ごとの値
+    const feats = s.motion.features
+    out.push(`<h3>球ごとの値</h3><div class="scroll"><table class="kv list"><tr><th>球</th><th>状態</th><th>揺れ</th>${feats.map((f) => `<th title="${esc(f.label)}">${esc(shortLabel(f.label))}</th>`).join('')}</tr>`)
+    for (const r of s.reps) {
+      const a = r.analysis
+      out.push(`<tr class="${repStatus(r) ? 'muted' : ''}"><td>${r.no}</td><td>${esc(repStatus(r) || '使う')}${a && Object.keys(a.manual).length ? '<br><span class="note">手修正あり</span>' : ''}</td>
+        <td>${a ? fmt(a.shake.move, 3) : '—'}</td>${feats.map((f) => `<td>${a ? fmtUnit(a.features[f.id], f.unit) : '—'}</td>`).join('')}</tr>`)
+    }
+    out.push('</table></div>')
+
+    // 区間ごとの角度の差(参考)
+    out.push(`<h3>区間ごとの角度の差(参考)</h3><p class="note">時間を合わせたあとの「自分 − お手本の平均」を区間で平均した値(度)。順位づけには使いません。</p>`)
+    const rows: string[] = []
+    for (const a of aligned.filter((x) => usable.includes(x.rep))) {
+      const ph = phaseDifferences(a.tCommon, a.rep.analysis!.xy, sel.motion, s.motion)
+      rows.push(`<tr><td>${a.rep.no}</td>${ph.map((p) => cc.phaseSeries.map((k) => `<td>${signed(p.diff[k], 1)}</td>`).join('')).join('')}</tr>`)
+    }
+    const seriesLabel = (k: string) => s.motion.series.find((x) => x.id === k)?.label ?? k
+    out.push(`<div class="scroll"><table class="kv list"><tr><th rowspan="2">球</th>${s.motion.phases.map((p) => `<th colspan="${cc.phaseSeries.length}">${esc(p.label)}</th>`).join('')}</tr>
+      <tr>${s.motion.phases.map(() => cc.phaseSeries.map((k) => `<th>${esc(seriesLabel(k))}</th>`).join('')).join('')}</tr>${rows.join('')}</table></div>`)
+    $(root, '#results').innerHTML = out.join('')
+  }
+
+  function topCard(c: FeatureComparison): string {
+    const trend = c.r > 0 ? '大きい' : '小さい'
+    const mine = c.z > 0 ? '大きい' : '小さい'
+    return `<li><strong>${esc(c.def.label)}</strong>: あなた ${fmtUnit(c.ownMean, c.def.unit)} / お手本 ${fmtUnit(c.refMean, c.def.unit)} ${esc(c.def.unit)}
+      (z = ${signed(c.z)}、r = ${signed(c.r)})<br><span class="note">球速の速い選手ほどこの値が${trend}傾向。あなたはお手本より${mine}。</span></li>`
+  }
+
+  // ---- 同期再生 ----
+  async function selectRep(i: number) {
+    stop()
+    cur = aligned[i] ?? null
+    $<HTMLSelectElement>(root, '#rep').value = String(i)
+    if (!cur) return
+    const n = cur.rep.pose.frame.length
+    const seek = $<HTMLInputElement>(root, '#seek')
+    seek.max = String(n - 1)
+    const fp = cur.rep.analysis!.index.foot_plant ?? 0
+    await setK(Math.max(0, fp - Math.round(0.6 * cur.rep.pose.fpsReal)))
+  }
+
+  async function setK(newK: number) {
+    if (!cur) return
+    k = Math.max(0, Math.min(cur.rep.pose.frame.length - 1, newK))
+    if (hasVideo) await ctx.showFrame(cur.rep.pose.frame[k])
+    else draw()
+  }
+
+  function layout() {
+    const mode = $<HTMLSelectElement>(root, '#mode').value
+    const showSide = mode === 'side' || !hasVideo
+    side.hidden = !showSide
+    root.querySelector('.playback')!.classList.toggle('two', showSide && hasVideo)
+    if (showSide) {
+      // 狭い画面(スマホの縦持ち)では縦に並ぶ(style.css の max-width: 600px)ので、幅いっぱいに使う
+      const pb = side.parentElement!
+      const column = getComputedStyle(pb).flexDirection === 'column'
+      const w = (pb.clientWidth || 600) / (hasVideo && !column ? 2 : 1) - (hasVideo && !column ? 8 : 0)
+      const vh = hasVideo && !column ? ctx.stage.video.clientHeight : 0
+      fitCanvas(side, Math.max(200, w), Math.max(240, vh || Math.min(w * 0.9, 420)))
+    }
+  }
+
+  function draw() {
+    if (!cur || !sel) return
+    const a = cur.rep.analysis!
+    const mm = sel.motion
+    const tc = cur.tCommon[k]
+    const mi = meanFrameAt(mm, tc)
+    const inside = tc >= mm.t[0] && tc <= mm.t[mm.t.length - 1]
+    const mode = $<HTMLSelectElement>(root, '#mode').value
+    const dpr = window.devicePixelRatio || 1
+    // 重ねる: 動画の上に、自分(平滑化した骨格)とお手本(腰の中点・体幹長で合わせる)
+    if (hasVideo) {
+      const ov = ctx.stage.overlay
+      const c = ov.getContext('2d')!
+      c.clearRect(0, 0, ov.width, ov.height)
+      const sx = ov.width / ctx.stage.video.videoWidth
+      const sy = ov.height / ctx.stage.video.videoHeight
+      const lw = Math.max(2, Math.round(Math.min(ov.width, ov.height) / 220))
+      drawPts(c, a.smoothPx, k, (x, y) => [x * sx, y * sy], { color: OWN, leftColor: OWN_LEFT, width: lw, highlight })
+      if (mode === 'overlay' && inside) {
+        const hm = hipMid(a.smoothPx)
+        const hx = hm.x[k]
+        const hy = hm.y[k]
+        if (Number.isFinite(hx)) {
+          drawPts(c, mm.xy, mi, (x, y) => [(hx + a.direction * x * a.scale) * sx, (hy + y * a.scale) * sy], { color: REF, width: lw, dashed: true })
+        }
+      }
+    }
+    // 並べる(動画がないときも): 正規化した座標で、自分とお手本を同じ大きさに
+    if (!side.hidden) {
+      const c = side.getContext('2d')!
+      const W = side.width
+      const H = side.height
+      c.clearRect(0, 0, W, H)
+      c.fillStyle = '#fff'
+      c.fillRect(0, 0, W, H)
+      const unit = H / 4.2 // 体幹長 1 つ分のピクセル(上は頭 −1.8、下は足 +2.2 くらい)
+      const ox = W / 2
+      const oy = H * 0.45
+      const map = (x: number, y: number): [number, number] => [ox + x * unit, oy + y * unit]
+      c.strokeStyle = '#eee'
+      c.beginPath()
+      c.moveTo(0, oy + 1.95 * unit)
+      c.lineTo(W, oy + 1.95 * unit)
+      c.stroke()
+      if (inside) drawPts(c, mm.xy, mi, map, { color: REF_ON_WHITE, width: 2.5 * dpr, dashed: true })
+      drawPts(c, a.xy, k, map, { color: OWN, leftColor: OWN_LEFT, width: 3 * dpr, highlight })
+      c.fillStyle = '#777'
+      c.font = `${11 * dpr}px system-ui, sans-serif`
+      c.fillText('→ 投球方向', 8 * dpr, 16 * dpr)
+    }
+    // 情報
+    const t = a.t
+    const fp = a.index.foot_plant!
+    const ms = (t[k] - t[fp]) * 1000
+    const phase = KEY_EVENTS.map((e) => a.index[e])
+    const where = phase[0] !== null && k < phase[0]! ? '準備' : k < fp ? '踏み出し' : phase[2] !== null && k <= phase[2]! ? '加速(足着地→リリース)' : 'フォロースルー'
+    const here = KEY_EVENTS.filter((e) => a.index[e] === k).map((e) => s.motion.keyframes.find((x) => x.id === e)?.label)
+    $(root, '#playInfo').textContent = `${cur.rep.no}球目 #${cur.rep.pose.frame[k]}  足着地から ${signed(ms, 0)} ms(お手本の時間軸 ${signed(tc * 1000, 0)} ms)  ${where}` +
+      (here.length ? `  【${here.join('・')}】` : '') + (inside ? '' : '  (お手本の範囲の外)')
+    $<HTMLInputElement>(root, '#seek').value = String(k)
+    drawGraphs()
+  }
+
+  function drawGraphs() {
+    if (!sel) return
+    const mm = sel.motion
+    const usable = new Set(usableReps(s))
+    for (const key of CONFIG.compare.phaseSeries as SeriesName[]) {
+      const canvas = root.querySelector<HTMLCanvasElement>(`#g_${key}`)
+      if (!canvas) continue
+      const w = canvas.parentElement!.clientWidth || 600
+      if (canvas.width !== Math.round(w * (window.devicePixelRatio || 1))) fitCanvas(canvas, w, 180)
+      const def = s.motion.series.find((x) => x.id === key)!
+      const series = aligned
+        .filter((x) => usable.has(x.rep) || x === cur)
+        .map((x) => ({ t: x.tCommon, v: angleSeries(x.rep.analysis!.xy)[key], color: OWN, width: x === cur ? 2.5 : 1, alpha: x === cur ? 1 : 0.35 }))
+      series.push({ t: mm.t, v: mm.curves[key], color: '#333', width: 1.5, alpha: 1, dashed: true } as (typeof series)[number])
+      drawGraph(canvas, {
+        title: def.label,
+        unit: def.unit,
+        band: { t: mm.t, mean: mm.bandMean[key], sd: mm.bandSd[key] },
+        series,
+        knots: s.motion.keyframes.map((kf, i) => ({ t: mm.knots[i], label: kf.label })),
+        cursor: cur ? cur.tCommon[k] : undefined,
+        tMin: mm.t[0],
+        tMax: mm.t[mm.t.length - 1],
+      })
+    }
+  }
+
+  // 再生: 動画があれば動画を再生し、表示されたコマに合わせて描く。なければタイマーで進める
+  function play() {
+    if (!cur) return
+    const speed = Number($<HTMLSelectElement>(root, '#speed').value)
+    if (hasVideo) {
+      const v = ctx.stage.video
+      if (!v.paused) return stop()
+      if (k >= cur.rep.pose.frame.length - 1) void setK(0)
+      v.playbackRate = speed
+      void v.play()
+    } else {
+      if (timer) return stop()
+      const fps = cur.rep.data.source.file_fps * speed
+      let last = performance.now()
+      let acc = 0
+      const tick = (now: number) => {
+        acc += ((now - last) / 1000) * fps
+        last = now
+        if (acc >= 1) {
+          const n = Math.floor(acc)
+          acc -= n
+          k = (k + n) % cur!.rep.pose.frame.length
+          draw()
+        }
+        timer = requestAnimationFrame(tick)
+      }
+      timer = requestAnimationFrame(tick)
+    }
+  }
+  function stop() {
+    ctx.stage.video.pause()
+    if (timer) cancelAnimationFrame(timer)
+    timer = 0
+  }
+
+  $<HTMLSelectElement>(root, '#rep').addEventListener('change', (e) => void selectRep(Number((e.target as HTMLSelectElement).value)))
+  $<HTMLSelectElement>(root, '#mode').addEventListener('change', () => {
+    layout()
+    draw()
+  })
+  $(root, '#play').addEventListener('click', play)
+  for (const b of root.querySelectorAll<HTMLButtonElement>('[data-step]')) b.addEventListener('click', () => {
+    stop()
+    void setK(k + Number(b.dataset.step))
+  })
+  $<HTMLInputElement>(root, '#seek').addEventListener('input', (e) => {
+    stop()
+    void setK(Number((e.target as HTMLInputElement).value))
+  })
+  const onKey = (e: KeyboardEvent) => {
+    const t = e.target as HTMLElement | null
+    if (t && (t.tagName === 'SELECT' || (t.tagName === 'INPUT' && (t as HTMLInputElement).type !== 'range'))) return
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault()
+      stop()
+      void setK(k + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1))
+    } else if (e.key === ' ') {
+      e.preventDefault()
+      play()
+    }
+  }
+  document.addEventListener('keydown', onKey)
+  const ro = new ResizeObserver(() => {
+    layout()
+    draw()
+  })
+  ro.observe(root)
+
+  layout()
+  void prepare()
+
+  return {
+    onFrame(frame) {
+      if (!cur) return
+      const r = cur.rep
+      // 再生中に球の範囲を過ぎたら、球の始めに戻る
+      if (frame > r.range[1] || frame < r.range[0]) {
+        if (!ctx.stage.video.paused) {
+          ctx.stage.video.pause()
+          void setK(0).then(() => void ctx.stage.video.play())
+        }
+        return
+      }
+      k = frame - r.range[0]
+      draw()
+    },
+    leave() {
+      stop()
+      ro.disconnect()
+      document.removeEventListener('keydown', onKey)
+    },
+  }
+}
+
+/** 表の見出し用に短くした名前 */
+function shortLabel(label: string): string {
+  return label.replace('前足の', '').replace('投げ腕の', '').replace('(リリース − 足着地)', '').replace('、肩より下が正', '')
+}
