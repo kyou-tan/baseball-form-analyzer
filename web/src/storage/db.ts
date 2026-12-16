@@ -5,6 +5,7 @@
 //   reps     : 球ごとの2段目の推定結果と手修正。no = 0 は1段目の推定結果
 // 比較結果は保存せず、開くたびに計算し直す。動画本体は保存しない。
 
+import type { MotionKind } from '../analysis/keyframes'
 import type { Profile } from '../ui/profile'
 import type { PoseExport } from '../pose/poseExport'
 import type { SavedRep } from './analysisFile'
@@ -15,7 +16,8 @@ export interface AnalysisHead {
   updatedAt: string
   /** 動画を撮った日時(動画ファイルの更新日時)。一覧と球速の推移に使う。動画をまだ選んでいない読み込みは null */
   recordedAt: string | null
-  motion: 'pitching'
+  /** 動作の種類(打撃はステップ8から) */
+  motion: MotionKind
   videoFileName: string
   /** 動画のコマ数。動画を選び直したときに同じ動画かを確かめる */
   frameCount: number | null

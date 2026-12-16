@@ -1,7 +1,8 @@
 // 1本の動画の解析の状態(画面どうしで共有する)。端末への保存は IndexedDB(storage/db.ts)、
 // ファイルへの書き出しは *.analysis.json。
 
-import { PITCHING, type MotionDef } from '../analysis/features'
+import { getMotion, PITCHING, type MotionDef } from '../analysis/features'
+import type { MotionKind } from '../analysis/keyframes'
 import { parsePose, type PoseData } from '../analysis/poseData'
 import { analyzeRep, type KeyFrameNumbers, type RepAnalysis } from '../analysis/rep'
 import type { Segment } from '../analysis/segment'
@@ -13,6 +14,7 @@ import { newId, remainingRanges } from '../storage/history'
 import { persist } from './common'
 
 export interface RepState {
+  motion: MotionKind
   /** 1 始まりの番号(並べ替えても変えない) */
   no: number
   range: [number, number]
@@ -57,7 +59,7 @@ export function newSession(): Session {
 /** 球を解析し直す(キーフレームを手で直したとき)。失敗したら error に理由を入れる */
 export function reanalyze(rep: RepState): void {
   try {
-    rep.analysis = analyzeRep(rep.pose, 'pitching', rep.overrides)
+    rep.analysis = analyzeRep(rep.pose, rep.motion, rep.overrides)
     rep.error = null
   } catch (e) {
     rep.analysis = null
@@ -65,8 +67,9 @@ export function reanalyze(rep: RepState): void {
   }
 }
 
-export function makeRep(no: number, data: PoseExport, source: 'auto' | 'manual', elapsedMs: number | null, overrides: Partial<KeyFrameNumbers> = {}, excluded = false): RepState {
+export function makeRep(motion: MotionKind, no: number, data: PoseExport, source: 'auto' | 'manual', elapsedMs: number | null, overrides: Partial<KeyFrameNumbers> = {}, excluded = false): RepState {
   const rep: RepState = {
+    motion,
     no,
     range: [data.range.first_frame, data.range.last_frame],
     source,
@@ -98,7 +101,7 @@ export function toAnalysisFile(s: Session): AnalysisFile {
     format: ANALYSIS_FORMAT,
     version: ANALYSIS_VERSION,
     created_at: new Date().toISOString(),
-    motion: 'pitching',
+    motion: s.motion.motion,
     video_file_name: s.fileName,
     speed_kmh: s.speedKmh,
     memo: s.memo,
@@ -110,6 +113,7 @@ export function toAnalysisFile(s: Session): AnalysisFile {
 /** 書き出したファイルから球を戻す(動画は別に選び直す) */
 export function applyAnalysisFile(s: Session, f: AnalysisFile): void {
   s.fileName = f.video_file_name
+  s.motion = getMotion(f.motion ?? 'pitching')
   s.speedKmh = f.speed_kmh
   s.memo = f.memo ?? ''
   s.stage1 = f.stage1
@@ -122,10 +126,10 @@ export function applyAnalysisFile(s: Session, f: AnalysisFile): void {
   s.plan = []
   s.segments = []
   s.stage1Ms = null
-  s.reps = f.reps.map((r, i) => makeRep(i + 1, r.pose, r.source, null, r.overrides ?? {}, r.excluded ?? false))
+  s.reps = f.reps.map((r, i) => makeRep(s.motion.motion, i + 1, r.pose, r.source, null, r.overrides ?? {}, r.excluded ?? false))
 }
 
-/** 書き出し済みの *.pose.json(1段目 *.s12 と 2段目の範囲ごと)から球を作る(開発・検証用) */
+/** 書き出し済みの *.pose.json(1段目 *.s12 と 2段目の範囲ごと)から球を作る(開発・検証用。動作の種類は今選んでいるもの) */
 export function applyPoseFiles(s: Session, files: PoseExport[]): void {
   const stage2 = files.filter((d) => (d.frame_step ?? 1) === 1).sort((a, b) => a.range.first_frame - b.range.first_frame)
   s.stage1 = files.find((d) => (d.frame_step ?? 1) > 1) ?? null
@@ -137,7 +141,7 @@ export function applyPoseFiles(s: Session, files: PoseExport[]): void {
   s.fileName = (stage2[0] ?? s.stage1)?.source.file_name ?? ''
   s.segments = []
   s.stage1Ms = null
-  s.reps = stage2.map((d, i) => makeRep(i + 1, d, 'auto', null))
+  s.reps = stage2.map((d, i) => makeRep(s.motion.motion, i + 1, d, 'auto', null))
 }
 
 // ---- 端末への保存 ----
@@ -149,7 +153,7 @@ function headOf(s: Session): AnalysisHead {
     createdAt: s.createdAt ?? now,
     updatedAt: now,
     recordedAt: s.recordedAt,
-    motion: 'pitching',
+    motion: s.motion.motion,
     videoFileName: s.fileName,
     frameCount: s.frameCount,
     speedKmh: s.speedKmh,
@@ -202,6 +206,7 @@ export async function openSaved(s: Session, id: string): Promise<void> {
     recordedAt: h.recordedAt,
     frameCount: h.frameCount,
     plan: h.plan,
+    motion: getMotion(h.motion ?? 'pitching'),
     fileName: h.videoFileName,
     speedKmh: h.speedKmh,
     memo: h.memo,
@@ -211,5 +216,5 @@ export async function openSaved(s: Session, id: string): Promise<void> {
   } satisfies Partial<Session>)
   s.reps = saved.reps
     .sort((a, b) => a.range[0] - b.range[0])
-    .map((r) => makeRep(r.no, r.pose, r.source, null, r.overrides, r.excluded))
+    .map((r) => makeRep(s.motion.motion, r.no, r.pose, r.source, null, r.overrides, r.excluded))
 }

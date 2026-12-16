@@ -10,8 +10,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .features import pitching_features
+from .features import batting_features, head_move, pitching_features
 from .keyframes import Keyframes, detect_keyframes
+from .motions import get_motion
 from .plots import analyze
 from .pose_io import PoseData
 
@@ -41,23 +42,26 @@ class RepAnalysis:
     notes: list[str] = field(default_factory=list)
 
 
-# 自分の動画のキーフレーム名(keyframes.py)→ OBP・お手本データのイベント名
+# 自分の動画のキーフレーム名(keyframes.py)→ OBP・お手本データのイベント名(投球。打撃は motions.BATTING)
 KEYFRAME_TO_EVENT = {"peak_knee": "peak_knee_height", "foot_plant": "foot_plant", "release": "ball_release"}
 
 
 def analyze_rep(pose: PoseData, cfg: dict, motion: str = "pitching") -> RepAnalysis:
-    """1球を解析する。今は投球だけ(打撃の特徴量はステップ8)。"""
-    if motion != "pitching":
-        raise NotImplementedError("打撃の比較はステップ8で作る")
-    kf = detect_keyframes(pose, motion, cfg, stage2_search(pose, cfg))
+    """1球(打撃は1スイング)を解析する。motion: "pitching" / "batting"。"""
+    spec = get_motion(motion)
+    kf = detect_keyframes(pose, spec.name, cfg, stage2_search(pose, cfg))
     notes = list(kf.notes)
     if kf.foot_plant is None:
         raise ValueError(f"足着地が見つからないので正規化できません({'、'.join(notes)})")
     a = analyze(pose, cfg, plant_frame=kf.foot_plant)
     frame = pose.frame
     index = {}
-    for k, ev in KEYFRAME_TO_EVENT.items():
+    for k, ev in spec.keyframe_to_event.items():
         f = getattr(kf, k)
         index[ev] = None if f is None else int(np.searchsorted(frame, f))
-    feats = pitching_features(a.smooth, a.t, index["foot_plant"], index["ball_release"])
+    if spec.name == "pitching":
+        feats = pitching_features(a.smooth, a.t, index["foot_plant"], index["ball_release"])
+    else:
+        head = head_move(a.smooth_px, a.scale, a.direction, a.scale_window, index["impact"])
+        feats = batting_features(a.smooth, a.t, index["foot_plant"], index["impact"], head)
     return RepAnalysis(pose, kf, a.t, a.smooth, a.scale, a.direction, index, feats, notes)

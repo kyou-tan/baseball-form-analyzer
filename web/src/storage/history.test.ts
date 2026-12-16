@@ -77,4 +77,10 @@ describe('speedTrend', () => {
     ])
     expect(r.map((p) => p.speedKmh)).toEqual([98, 100])
   })
+  it('動作ごとに分ける(motion のない古い解析は投球)', () => {
+    const old = { ...head({ speedKmh: 90 }), motion: undefined } as unknown as AnalysisHead
+    const heads = [old, head({ speedKmh: 100 }), head({ motion: 'batting', speedKmh: 110 })]
+    expect(speedTrend(heads).map((p) => p.speedKmh)).toEqual([90, 100])
+    expect(speedTrend(heads, 'batting').map((p) => p.speedKmh)).toEqual([110])
+  })
 })

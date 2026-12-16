@@ -1,0 +1,27 @@
+{
+  "motion": "batting",
+  "label": "打撃(素振り)",
+  "speedLabel": "バットスピード",
+  "ownSpeedLabel": "スイング速度",
+  "sideLabel": "打席",
+  "repUnit": "スイング",
+  "directionLabel": "投手方向",
+  "keyframes": [
+    { "id": "foot_plant", "label": "足着地" },
+    { "id": "impact", "label": "インパクト" }
+  ],
+  "phases": [
+    { "id": "swing", "label": "スイング(足着地→インパクト)", "from": "foot_plant", "to": "impact" }
+  ],
+  "series": [
+    { "id": "front_knee_angle", "label": "前足の膝角度", "unit": "度" },
+    { "id": "trunk_tilt", "label": "体幹の傾き(投手方向が正)", "unit": "度" }
+  ],
+  "features": [
+    { "id": "stride_length@foot_plant", "label": "ステップ幅(足着地)", "unit": "体幹長比", "mode": "numeric", "joints": [27, 28] },
+    { "id": "front_knee_angle@impact", "label": "前足の膝角度(インパクト)", "unit": "度", "mode": "numeric", "joints": [23, 25, 27] },
+    { "id": "trunk_tilt@impact", "label": "体幹の傾き(インパクト、投手方向が正)", "unit": "度", "mode": "numeric", "joints": [11, 12, 23, 24] },
+    { "id": "head_move", "label": "頭の移動量(構え〜インパクト、投手方向が正)", "unit": "体幹長比", "mode": "reference", "joints": [0] },
+    { "id": "foot_plant_to_impact_ms", "label": "足着地からインパクトまでの時間", "unit": "ms", "mode": "reference", "joints": [] }
+  ]
+}

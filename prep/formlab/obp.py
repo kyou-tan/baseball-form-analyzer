@@ -1,4 +1,4 @@
-"""お手本データ: OpenBiomechanics Project(OBP)の投球データの読み込みと前処理(ステップ4)。
+"""お手本データ: OpenBiomechanics Project(OBP)の投球・打撃データの読み込みと前処理(ステップ4、打撃はステップ8)。
 
 元データ(prep/data/raw/obp/。コミットしない。ライセンス CC BY-NC-SA 4.0):
   pitching_landmarks.zip  関節中心の 3D 座標(m、360Hz)。GitHub Releases の dataset-v1
@@ -12,6 +12,15 @@ OBP の座標(公式 README「Global Coordinate System」): +x が二塁→本�
 左右の扱い: OBP の点の名前は投げ腕側(shoulder_jc, rear_hip …)とグラブ側(glove_shoulder_jc, lead_hip …)で
 付いている。投げ腕側を MediaPipe の「右」の番号に当てれば、左投手も右投手と同じ並びになる(左右反転)。
 3D でも鏡に映した形にするため、左投手は y の符号を反転する(正射影の 2D は y を使わないので変わらない)。
+
+打撃(prep/data/raw/obp/hitting/。2026-12-17 ステップ8):
+  hitting_landmarks.zip  関節中心の 3D 座標(m、360Hz)。頭(鼻)・かかと・つま先はない
+  metadata.csv           選手・身長(インチ)・体重(ポンド)・打席(hitter_side)・バットスピード(mph)など
+  poi_metrics.csv        1スイングごとの要約指標
+座標の向き(公式 README): +x が本塁→投手、+y が右打席の方向、+z が上。打者の胸側から見た面(設計書: 投手方向が右)も
+投球と同じ (x, −z) の正射影になる(右打者の胸は −y を向くので、−y 側から +y を見ると +x が右)。
+打撃の点の名前は解剖学的な左右(lsjc, right_hip …)なので、右打者はそのまま、左打者は左右の名前を入れ替えて
+(前 = 投手側の足が MediaPipe の左になる)y の符号を反転する。
 """
 
 from __future__ import annotations
@@ -92,22 +101,34 @@ def _float_or_none(s: str | None) -> float | None:
     return float(s)
 
 
-def parse_landmark_rows(header: list[str], rows: list[list[str]]) -> tuple[np.ndarray, np.ndarray, dict[str, float | None]]:
-    """landmarks.csv の1球分の行 → (t, xyz (n, 33, 3), イベントの秒)。イベントは全行で同じ値が入っている。"""
+def parse_landmark_rows(header: list[str], rows: list[list[str]], mapping: dict[str, int] | None = None,
+                        event_columns: dict[str, str] | None = None) -> tuple[np.ndarray, np.ndarray, dict[str, float | None]]:
+    """landmarks.csv の1球分の行 → (t, xyz (n, 33, 3), イベントの秒)。イベントは全行で同じ値が入っている。
+
+    mapping(OBP の点 → MediaPipe の番号)と event_columns の既定は投球のもの。
+    """
+    mapping = LANDMARK_TO_MP if mapping is None else mapping
+    event_columns = EVENT_COLUMNS if event_columns is None else event_columns
     ix = {k: i for i, k in enumerate(header)}
     n = len(rows)
     t = np.array([float(r[ix["time"]]) for r in rows])
     xyz = np.full((n, N_POINTS, 3), np.nan)
-    for name, j in LANDMARK_TO_MP.items():
+    for name, j in mapping.items():
         for d, axis in enumerate("xyz"):
             col = ix[f"{name}_{axis}"]
             xyz[:, j, d] = [float(r[col]) if r[col] != "" else np.nan for r in rows]
-    events = {key: _float_or_none(rows[0][ix[col]]) for key, col in EVENT_COLUMNS.items()}
+    events = {key: _float_or_none(rows[0][ix[col]]) for key, col in event_columns.items()}
     return t, xyz, events
 
 
 def read_landmarks(zip_path: str | Path) -> dict[str, tuple[np.ndarray, np.ndarray, dict[str, float | None]]]:
     """pitching_landmarks.zip の landmarks.csv を展開せずに読み、session_pitch ごとにまとめる。"""
+    header, grouped = read_landmark_groups(zip_path)
+    return {k: parse_landmark_rows(header, rows) for k, rows in grouped.items()}
+
+
+def read_landmark_groups(zip_path: str | Path) -> tuple[list[str], dict[str, list[list[str]]]]:
+    """landmarks.csv を展開せずに読み、(見出し, 1列目(session_pitch / session_swing)ごとの行) を返す。"""
     grouped: dict[str, list[list[str]]] = {}
     with zipfile.ZipFile(zip_path) as z:
         names = [n for n in z.namelist() if n.endswith(".csv")]
@@ -118,12 +139,12 @@ def read_landmarks(zip_path: str | Path) -> dict[str, tuple[np.ndarray, np.ndarr
             header = next(reader)
             for row in reader:
                 grouped.setdefault(row[0], []).append(row)
-    return {k: parse_landmark_rows(header, rows) for k, rows in grouped.items()}
+    return header, grouped
 
 
-def read_csv_by_pitch(path: str | Path) -> dict[str, dict[str, str]]:
+def read_csv_by_pitch(path: str | Path, key: str = "session_pitch") -> dict[str, dict[str, str]]:
     with open(path, encoding="utf-8", newline="") as f:
-        return {row["session_pitch"]: row for row in csv.DictReader(f)}
+        return {row[key]: row for row in csv.DictReader(f)}
 
 
 def mirror_left_handed(xyz: np.ndarray, throws: str) -> np.ndarray:
@@ -257,9 +278,9 @@ def representative(pitches: list[ObpPitch], foot_plant_event: str = "foot_plant"
 
 @dataclass
 class PreparedPitch:
-    """1球を 120Hz・真横 2D にして、アプリと同じ平滑化・正規化をかけた結果。"""
+    """1球(打撃は1スイング)を 120Hz・真横 2D にして、アプリと同じ平滑化・正規化をかけた結果。"""
 
-    pitch: ObpPitch
+    pitch: "ObpPitch | ObpSwing"  # 打撃では ObpSwing(名前は投球のときのまま)
     t: np.ndarray  # (n,) 秒(120Hz)
     xy_m: np.ndarray  # (n, 33, 2) 真横 2D の m(smooth なら平滑化後、正規化の前)。選手 JSON に入れる
     xy: np.ndarray  # (n, 33, 2) 平滑化 → 正規化した座標(特徴量の計算用)
@@ -289,17 +310,18 @@ def as_pose_data(t: np.ndarray, xy_px: np.ndarray) -> "PoseData":
     )
 
 
-def prepare_pitch(p: ObpPitch, cfg: dict, smooth: bool | None = None) -> PreparedPitch:
+def prepare_pitch(p: "ObpPitch | ObpSwing", cfg: dict, smooth: bool | None = None, motion: str = "pitching") -> PreparedPitch:
     """設計書の手順: 120Hz に間引く → 真横に正射影 →(smooth なら自分の動画と同じ平滑化)→ 正規化 → 特徴量。
 
     smooth を省くと cfg["obp"]["smooth"] に従う(既定は True: Butterworth 12Hz の前後両方向。decisions.md 参照)。
     スケールは 3D の体幹長(trunk_length_3d)。平滑化は m をピクセル相当(体幹長 = px_per_scale px)に直してかける
     (One Euro に切り替えたときに beta の効き方を自分の動画とそろえるため)。
-    足着地は cfg["obp"]["foot_plant_event"] のイベントを使う。
+    足着地は cfg["obp"]["foot_plant_event"](打撃は foot_plant_event_batting)のイベントを使う。
+    motion: "pitching" / "batting"(特徴量の種類)。
     """
     if smooth is None:
         smooth = bool(cfg["obp"]["smooth"])
-    from .features import pitching_features
+    from .features import batting_features, pitching_features
     from .normalize import normalize
     from .smoothing import clean_points
 
@@ -313,6 +335,132 @@ def prepare_pitch(p: ObpPitch, cfg: dict, smooth: bool | None = None) -> Prepare
     xy_m = px / oc["px_per_scale"] * scale_m
     xy = normalize(px, oc["px_per_scale"], direction=1)
     index = {k: nearest_index(t, v) for k, v in p.events.items()}
-    fp = index.get(oc["foot_plant_event"])
-    feats = pitching_features(xy, t, fp, index.get("ball_release"))
+    if motion == "pitching":
+        feats = pitching_features(xy, t, index.get(oc["foot_plant_event"]), index.get("ball_release"))
+    elif motion == "batting":
+        # 頭の移動量は OBP に頭の点がないので NaN(参考の指標)
+        feats = batting_features(xy, t, index.get(oc["foot_plant_event_batting"]), index.get("impact"))
+    else:
+        raise ValueError(f"motion が不明です: {motion}")
     return PreparedPitch(p, t, xy_m, xy, scale_m, index, feats)
+
+
+# ---------------------------------------------------------------------------
+# 打撃(2026-12-17 ステップ8)
+# ---------------------------------------------------------------------------
+# 右打者の点 → MediaPipe の番号(左 = 前足・投手側)。左打者は左右を入れ替える(swap_sides)
+HITTING_LANDMARK_TO_MP: dict[str, int] = {
+    "lsjc": L_SHOULDER,
+    "rsjc": R_SHOULDER,
+    "lejc": L_ELBOW,
+    "rejc": R_ELBOW,
+    "lwjc": L_WRIST,
+    "rwjc": R_WRIST,
+    "left_hip": L_HIP,
+    "right_hip": R_HIP,
+    "lkjc": L_KNEE,
+    "rkjc": R_KNEE,
+    "lajc": L_ANKLE,
+    "rajc": R_ANKLE,
+}
+_SWAP = {L_SHOULDER: R_SHOULDER, L_ELBOW: R_ELBOW, L_WRIST: R_WRIST, L_HIP: R_HIP, L_KNEE: R_KNEE, L_ANKLE: R_ANKLE}
+_SWAP.update({v: k for k, v in list(_SWAP.items())})
+# OBP 打撃のイベントの列 → 選手 JSON の名前(公式 README: 前足の接地 = 体重の 10%、足着地 = 100%、コンタクト)
+HITTING_EVENT_COLUMNS: dict[str, str] = {
+    "foot_contact": "fp_10_time",
+    "foot_plant": "fp_100_time",
+    "impact": "contact_time",
+}
+LB_TO_KG = 0.45359237
+IN_TO_M = 0.0254
+
+
+def hitting_mapping(side: str) -> dict[str, int]:
+    """打席の左右 → OBP の点 → MediaPipe の番号。左打者は左右の名前を入れ替える(前足が MediaPipe の左になる)。"""
+    if side == "R":
+        return dict(HITTING_LANDMARK_TO_MP)
+    if side == "L":
+        return {k: _SWAP[v] for k, v in HITTING_LANDMARK_TO_MP.items()}
+    raise ValueError(f"打席が不明です: {side!r}")
+
+
+@dataclass
+class ObpSwing:
+    """OBP の1スイング。座標は右打者にそろえたもの(左打者は左右の名前を入れ替え、鏡に映した形)。"""
+
+    session_swing: str
+    user: str
+    bats: str  # 元の打席 "R" / "L"
+    speed_mph: float  # バットスピード(最大、マーカーから計算。metadata の bat_speed_mph_max_x)
+    height_m: float
+    mass_kg: float
+    age_yrs: float | None
+    level: str
+    t: np.ndarray
+    xyz: np.ndarray  # (n, 33, 3) m
+    events: dict[str, float | None] = field(default_factory=dict)
+    poi: dict[str, str] = field(default_factory=dict)
+    exit_velo_mph: float | None = None
+
+    @property
+    def mirrored(self) -> bool:
+        return self.bats == "L"
+
+    @property
+    def session_pitch(self) -> str:
+        """投球と同じ処理で使うための別名。"""
+        return self.session_swing
+
+
+def drop_inconsistent_hitting_events(events: dict[str, float | None]) -> dict[str, float | None]:
+    """コンタクトより後に記録された接地・足着地を、イベントなし(None)にする(投球の drop_inconsistent_events と同じ考え)。"""
+    out = dict(events)
+    imp = out.get("impact")
+    if imp is not None:
+        for k in ("foot_contact", "foot_plant"):
+            if out.get(k) is not None and out[k] >= imp:
+                out[k] = None
+    return out
+
+
+def load_swings(raw_dir: str | Path) -> list[ObpSwing]:
+    """prep/data/raw/obp/hitting/ の3つのファイルから全スイングを読む(session_swing の順)。"""
+    raw_dir = Path(raw_dir)
+    header, grouped = read_landmark_groups(raw_dir / "hitting_landmarks.zip")
+    meta = read_csv_by_pitch(raw_dir / "metadata.csv", "session_swing")
+    poi = read_csv_by_pitch(raw_dir / "poi_metrics.csv", "session_swing")
+    missing = sorted(set(grouped) - set(meta))
+    if missing:
+        raise ValueError(f"metadata.csv にないスイングがあります: {missing[:5]}")
+    swings = []
+    for key in sorted(grouped, key=_pitch_sort_key):
+        m = meta[key]
+        side = m["hitter_side"]
+        t, xyz, events = parse_landmark_rows(header, grouped[key], hitting_mapping(side), HITTING_EVENT_COLUMNS)
+        swings.append(ObpSwing(
+            session_swing=key,
+            user=m["user"],
+            bats=side,
+            speed_mph=float(m["bat_speed_mph_max_x"]),
+            height_m=float(m["session_height_in"]) * IN_TO_M,
+            mass_kg=float(m["session_mass_lbs"]) * LB_TO_KG,
+            age_yrs=_float_or_none(m.get("athlete_age")),
+            level=m["highest_playing_level"],
+            t=t,
+            xyz=mirror_left_handed(xyz, side),
+            events=drop_inconsistent_hitting_events(events),
+            poi=poi.get(key, {}),
+            exit_velo_mph=_float_or_none(m.get("exit_velo_mph_x")),
+        ))
+    return swings
+
+
+def representative_swing(swings: list[ObpSwing], foot_plant_event: str = "foot_plant") -> ObpSwing:
+    """選手の代表スイング: バットスピードがその選手の中央値に最も近い1スイング(投球の代表球と同じ考え)。
+
+    足着地(foot_plant_event)とインパクトのイベントがあるスイングから選ぶ。なければ全スイングから選ぶ。
+    """
+    usable = [s for s in swings if s.events.get(foot_plant_event) is not None and s.events.get("impact") is not None]
+    pool = usable or swings
+    med = float(np.median([s.speed_mph for s in pool]))
+    return min(pool, key=lambda s: abs(s.speed_mph - med))

@@ -2,7 +2,7 @@
 //   上: 自分の動画(骨格付き)とお手本の平均骨格の同期再生(重ねる / 並べる、コマ送り・スロー、球の切り替え)
 //   中: まず見るべき点(上位3つ)、再現性の課題、全指標の平均とばらつき、球ごとの値・揺れ
 //   下: 角度の時系列(自分とお手本の平均・幅)
-// 時間合わせはキーフレーム(足上げ最高点・足着地・リリース)の間を直線で伸び縮み(decisions.md ステップ5)。
+// 時間合わせはキーフレーム(投球: 足上げ最高点・足着地・リリース、打撃: 足着地・インパクト)の間を直線で伸び縮み(decisions.md ステップ5・8)。
 // お手本の骨格は、腰の中点と体幹長(スケール)で自分に合わせて拡大縮小する(設計書「画面設計」)。
 
 import { angleSeries, type SeriesName } from '../analysis/angles'
@@ -10,7 +10,6 @@ import { alignRep, compareFeatures, meanFrameAt, phaseDifferences, topItems, typ
 import { CONFIG } from '../analysis/config'
 import { hipMid } from '../analysis/points'
 import { selectReferences, type ReferenceSelection } from '../analysis/references'
-import { KEY_EVENTS } from '../analysis/rep'
 import type { AppCtx, View } from './app'
 import { $, esc, fitCanvas, fmt, fmtUnit, signed } from './common'
 import { drawGraph, drawPts } from './draw'
@@ -28,13 +27,15 @@ interface Aligned {
 
 export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
   const s = ctx.session
+  const md = s.motion
+  const U = md.repUnit
   const hasVideo = !!(s.file && s.info)
   root.innerHTML = `
     <section id="refInfo"><p class="note">お手本を準備中…</p></section>
     <section>
       <h2>同期再生</h2>
       <div class="row">
-        <label>球 <select id="rep"></select></label>
+        <label>${U} <select id="rep"></select></label>
         <label>表示 <select id="mode"><option value="overlay">重ねる</option><option value="side">並べる</option></select></label>
         <label>速度 <select id="speed"><option>0.1</option><option>0.25</option><option selected>0.5</option><option>1</option></select></label>
         <button id="play">再生 / 停止</button>
@@ -53,17 +54,17 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
     <section id="results"></section>
     <section>
       <h2>角度の時系列</h2>
-      <p class="note">横軸は足着地を 0 とした時間(お手本の平均のキーフレームに合わせて伸び縮み)。灰色の帯はお手本 ${CONFIG.compare.nWidth} 名の平均 ± 標準偏差、点線はお手本 ${CONFIG.compare.nMean} 名の平均。太線が選んだ球、細線がほかの球。</p>
+      <p class="note">横軸は足着地を 0 とした時間(お手本の平均のキーフレームに合わせて伸び縮み)。灰色の帯はお手本 ${CONFIG.compare.nWidth} 名の平均 ± 標準偏差、点線はお手本 ${CONFIG.compare.nMean} 名の平均。太線が選んだ${U}、細線がほかの${U}。</p>
       <canvas id="g_front_knee_angle" class="graph"></canvas>
       <canvas id="g_trunk_tilt" class="graph"></canvas>
     </section>
     <section>
       <h2>記録(任意)</h2>
       <div class="row">
-        <label>球速 <input id="speedKmh" type="number" min="0" max="200" step="0.1" size="6" value="${s.speedKmh ?? ''}"> km/h</label>
+        <label>${md.ownSpeedLabel} <input id="speedKmh" type="number" min="0" max="200" step="0.1" size="6" value="${s.speedKmh ?? ''}"> km/h</label>
         <label>メモ <input id="memo" size="30" value="${esc(s.memo)}"></label>
       </div>
-      <p class="note">入力しなくても比較はできます。端末に保存され、球速はホーム画面の推移グラフに表示されます。</p>
+      <p class="note">入力しなくても比較はできます。端末に保存され、${md.ownSpeedLabel}はホーム画面の推移グラフに表示されます。${md.motion === 'batting' ? '(スイング速度はセンサーなどで測った値。お手本のバットスピードと同じ測り方とは限りません)' : ''}</p>
     </section>
   `
   $<HTMLInputElement>(root, '#speedKmh').addEventListener('change', (e) => {
@@ -95,7 +96,7 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
     }
     const withAnalysis = s.reps.filter((r) => r.analysis)
     if (!withAnalysis.length) {
-      $(root, '#refInfo').innerHTML = '<p class="err">比較できる球がありません。「2. 解析・確認」で解析してください。</p>'
+      $(root, '#refInfo').innerHTML = `<p class="err">比較できる${U}がありません。「2. 解析・確認」で解析してください。</p>`
       return
     }
     try {
@@ -109,14 +110,14 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
       try {
         aligned.push({ rep: r, tCommon: alignRep(r.analysis!.t, r.analysis!.index, sel.motion) })
       } catch {
-        /* 時間合わせできない球(リリースがないなど)は同期再生から外す */
+        /* 時間合わせできない回(リリース・インパクトがないなど)は同期再生から外す */
       }
     }
     renderRefInfo()
     renderResults()
     const usable = new Set(usableReps(s))
     $(root, '#rep').innerHTML = aligned
-      .map((a, i) => `<option value="${i}">${a.rep.no}球目${usable.has(a.rep) ? '' : `(${esc(repStatus(a.rep))})`}</option>`)
+      .map((a, i) => `<option value="${i}">${a.rep.no}${U}目${usable.has(a.rep) ? '' : `(${esc(repStatus(a.rep))})`}</option>`)
       .join('')
     if (aligned.length) void selectRep(Math.max(0, aligned.findIndex((a) => usable.has(a.rep))))
   }
@@ -128,11 +129,12 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
     const far = near.length && near[0].distance > 1
     $(root, '#refInfo').innerHTML = `
       <h2>お手本</h2>
-      <p>あなた: 身長 ${fmt(ctx.profile.heightCm, 1)}cm・体重 ${fmt(ctx.profile.massKg, 1)}kg。お手本は体格の近い OBP の選手 ${near.length} 名の平均
+      <p>動作: ${esc(md.label)}。あなた: 身長 ${fmt(ctx.profile.heightCm, 1)}cm・体重 ${fmt(ctx.profile.massKg, 1)}kg。お手本は体格の近い OBP の選手 ${near.length} 名の平均
       (幅は ${sel.widthPlayers.length} 名のばらつき)。</p>
-      <div class="scroll"><table class="kv"><tr><th>選手</th><th>身長cm</th><th>体重kg</th><th>球速km/h</th><th>レベル</th><th>距離</th></tr>
+      <div class="scroll"><table class="kv"><tr><th>選手</th><th>身長cm</th><th>体重kg</th><th>${md.speedLabel}km/h</th><th>レベル</th><th>距離</th></tr>
       ${near.map((r) => `<tr><td>${esc(r.entry.id)}</td><td>${fmt(r.entry.height_m * 100, 1)}</td><td>${fmt(r.entry.mass_kg, 1)}</td>
         <td>${fmt(r.entry.speed_mph * 1.609, 1)}</td><td>${esc(r.entry.level)}</td><td>${fmt(r.distance, 2)}</td></tr>`).join('')}</table></div>
+      ${md.motion === 'batting' ? `<p class="note">お手本(OBP)は、マシンの球(約 105km/h)を実際に打ったときの動きです。素振りとは条件が違うので、差は目安として見てください。</p>` : ''}
       ${far ? `<p class="warn">OBP(${p.n} 人、身長 ${fmt(p.heightMin * 100, 0)}〜${fmt(p.heightMax * 100, 0)}cm、主に大学生)には体格の近い選手がいません(最も近い選手でも距離 ${fmt(near[0].distance, 2)})。差は目安として見てください。</p>` : ''}`
   }
 
@@ -141,10 +143,10 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
     const usable = usableReps(s)
     const out: string[] = []
     const nRef = s.reps.filter((r) => r.analysis?.shake.reference).length
-    out.push(`<h2>結果(比較に使った球: ${usable.length} / ${s.reps.length})</h2>`)
-    if (nRef) out.push(`<p class="warn">揺れが大きい球 ${nRef} 球を「参考値」として平均から外しました(足上げの前に軸足が動いた。手持ち撮影の揺れのおそれ)。</p>`)
+    out.push(`<h2>結果(比較に使った${U}: ${usable.length} / ${s.reps.length})</h2>`)
+    if (nRef) out.push(`<p class="warn">揺れが大きい${U} ${nRef} 回を「参考値」として平均から外しました(${md.motion === 'pitching' ? '足上げ' : '足着地'}の前に軸足が動いた。手持ち撮影の揺れのおそれ)。</p>`)
     if (!usable.length) {
-      out.push('<p class="err">比較に使える球がありません。</p>')
+      out.push(`<p class="err">比較に使える${U}がありません。</p>`)
       $(root, '#results').innerHTML = out.join('')
       return
     }
@@ -155,25 +157,29 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
     const cc = CONFIG.compare
 
     out.push(`<h3>まず見るべき点</h3>`)
-    if (!top.length) out.push(`<p>なし(球速と関係のある指標は、すべてお手本の幅の内側 = 差なし)</p>`)
+    const rankableDefs = comps.filter((c) => c.def.mode === 'numeric' && Math.abs(c.r) >= cc.minAbsR)
+    if (!rankableDefs.length)
+      out.push(`<p>なし(${md.speedLabel}との関係が |r| ${cc.minAbsR} 以上の指標がないため、順位づけしません)</p>
+        <p class="note">OBP の${md.motion === 'batting' ? '打撃' : ''}データでは、どの指標も${md.speedLabel}との相関が弱く(|r| < ${cc.minAbsR})、「この差を直すと速くなりやすい」とは言えません。下の全指標の差と再現性を見てください。</p>`)
+    else if (!top.length) out.push(`<p>なし(${md.speedLabel}と関係のある指標は、すべてお手本の幅の内側 = 差なし)</p>`)
     else {
       out.push('<ol class="top">' + top.map((c) => topCard(c)).join('') + '</ol>')
     }
-    out.push(`<p class="note">順位は「球速との関係の強さ |r| × お手本との差の大きさ |z|」(z = 差 ÷ お手本の幅)。|r| < ${cc.minAbsR} の指標と参考の指標は順位づけに使いません。
-      相関は主に大学生の選手 100 人の集団での傾向で、因果関係を示すものではありません。
+    out.push(`<p class="note">順位は「${md.speedLabel}との関係の強さ |r| × お手本との差の大きさ |z|」(z = 差 ÷ お手本の幅)。|r| < ${cc.minAbsR} の指標と参考の指標は順位づけに使いません。
+      相関は主に大学生の選手 ${sel.population.n} 人の集団での傾向で、因果関係を示すものではありません。
       また OBP は光学式マーカーの 3D 計測、このアプリはスマホ映像からの 2D 推定なので、角度に系統的なずれが出ることがあります。差は目安として見てください。</p>`)
 
     out.push(`<h3>再現性の課題</h3>`)
     out.push(issues.length
-      ? `<p class="note">球ごとのばらつきが、お手本の幅の ${cc.repeatSdRatio} 倍を超える指標。お手本との差より先に、毎回同じように動けているかを見てください。</p><ul>` +
+      ? `<p class="note">${U}ごとのばらつきが、お手本の幅の ${cc.repeatSdRatio} 倍を超える指標。お手本との差より先に、毎回同じように動けているかを見てください。</p><ul>` +
         issues.map((c) => `<li>${esc(c.def.label)}${c.def.mode === 'reference' ? '(参考)' : ''}: ばらつき ${fmtUnit(c.ownSd, c.def.unit)} / お手本の幅 ${fmtUnit(c.refSd, c.def.unit)} ${esc(c.def.unit)}</li>`).join('') + '</ul>'
-      : `<p>なし${usable.length < 2 ? '(2球以上で判定します)' : ''}</p>`)
+      : `<p>なし${usable.length < 2 ? `(2${U === '球' ? '球' : '回'}以上で判定します)` : ''}</p>`)
 
-    out.push(`<h3>全指標</h3><div class="scroll"><table class="kv list"><tr><th>指標</th><th>あなた(平均 ± ばらつき)</th><th>お手本(平均・幅)</th><th>z</th><th>球速との相関 r</th><th>判定</th></tr>`)
+    out.push(`<h3>全指標</h3><div class="scroll"><table class="kv list"><tr><th>指標</th><th>あなた(平均 ± ばらつき)</th><th>お手本(平均・幅)</th><th>z</th><th>${md.speedLabel}との相関 r</th><th>判定</th></tr>`)
     for (const c of comps) {
       const tags: string[] = []
       if (c.def.mode === 'reference') tags.push('参考')
-      else if (!c.rankable) tags.push('球速との関係が弱い')
+      else if (!c.rankable) tags.push(`${md.speedLabel}との関係が弱い`)
       if (c.repeatIssue) tags.push('再現性')
       tags.push(...c.notes)
       const verdict = c.noDiff ? '差なし' : Number.isFinite(c.z) ? (c.z > 0 ? 'お手本より大きい' : 'お手本より小さい') : '—'
@@ -185,7 +191,7 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
 
     // 球ごとの値
     const feats = s.motion.features
-    out.push(`<h3>球ごとの値</h3><div class="scroll"><table class="kv list"><tr><th>球</th><th>状態</th><th>揺れ</th>${feats.map((f) => `<th title="${esc(f.label)}">${esc(shortLabel(f.label))}</th>`).join('')}</tr>`)
+    out.push(`<h3>${U}ごとの値</h3><div class="scroll"><table class="kv list"><tr><th>${U}</th><th>状態</th><th>揺れ</th>${feats.map((f) => `<th title="${esc(f.label)}">${esc(shortLabel(f.label))}</th>`).join('')}</tr>`)
     for (const r of s.reps) {
       const a = r.analysis
       out.push(`<tr class="${repStatus(r) ? 'muted' : ''}"><td>${r.no}</td><td>${esc(repStatus(r) || '使う')}${a && Object.keys(a.manual).length ? '<br><span class="note">手修正あり</span>' : ''}</td>
@@ -201,7 +207,7 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
       rows.push(`<tr><td>${a.rep.no}</td>${ph.map((p) => cc.phaseSeries.map((k) => `<td>${signed(p.diff[k], 1)}</td>`).join('')).join('')}</tr>`)
     }
     const seriesLabel = (k: string) => s.motion.series.find((x) => x.id === k)?.label ?? k
-    out.push(`<div class="scroll"><table class="kv list"><tr><th rowspan="2">球</th>${s.motion.phases.map((p) => `<th colspan="${cc.phaseSeries.length}">${esc(p.label)}</th>`).join('')}</tr>
+    out.push(`<div class="scroll"><table class="kv list"><tr><th rowspan="2">${U}</th>${s.motion.phases.map((p) => `<th colspan="${cc.phaseSeries.length}">${esc(p.label)}</th>`).join('')}</tr>
       <tr>${s.motion.phases.map(() => cc.phaseSeries.map((k) => `<th>${esc(seriesLabel(k))}</th>`).join('')).join('')}</tr>${rows.join('')}</table></div>`)
     $(root, '#results').innerHTML = out.join('')
   }
@@ -210,7 +216,7 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
     const trend = c.r > 0 ? '大きい' : '小さい'
     const mine = c.z > 0 ? '大きい' : '小さい'
     return `<li><strong>${esc(c.def.label)}</strong>: あなた ${fmtUnit(c.ownMean, c.def.unit)} / お手本 ${fmtUnit(c.refMean, c.def.unit)} ${esc(c.def.unit)}
-      (z = ${signed(c.z)}、r = ${signed(c.r)})<br><span class="note">球速の速い選手ほどこの値が${trend}傾向。あなたはお手本より${mine}。</span></li>`
+      (z = ${signed(c.z)}、r = ${signed(c.r)})<br><span class="note">${md.speedLabel}の速い選手ほどこの値が${trend}傾向。あなたはお手本より${mine}。</span></li>`
   }
 
   // ---- 同期再生 ----
@@ -222,8 +228,10 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
     const n = cur.rep.pose.frame.length
     const seek = $<HTMLInputElement>(root, '#seek')
     seek.max = String(n - 1)
+    // お手本の時間軸の始め(投球は足上げ最高点の 0.3 秒前、打撃は足着地の 0.5 秒前)から見せる
+    const start = sel ? cur.tCommon.findIndex((t) => t >= sel!.motion.t[0]) : -1
     const fp = cur.rep.analysis!.index.foot_plant ?? 0
-    await setK(Math.max(0, fp - Math.round(0.6 * cur.rep.pose.fpsReal)))
+    await setK(start >= 0 ? start : Math.max(0, fp - Math.round(0.6 * cur.rep.pose.fpsReal)))
   }
 
   async function setK(newK: number) {
@@ -296,16 +304,20 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
       drawPts(c, a.xy, k, map, { color: OWN, leftColor: OWN_LEFT, width: 3 * dpr, highlight })
       c.fillStyle = '#777'
       c.font = `${11 * dpr}px system-ui, sans-serif`
-      c.fillText('→ 投球方向', 8 * dpr, 16 * dpr)
+      c.fillText(`→ ${md.directionLabel}`, 8 * dpr, 16 * dpr)
     }
     // 情報
     const t = a.t
     const fp = a.index.foot_plant!
     const ms = (t[k] - t[fp]) * 1000
-    const phase = KEY_EVENTS.map((e) => a.index[e])
-    const where = phase[0] !== null && k < phase[0]! ? '準備' : k < fp ? '踏み出し' : phase[2] !== null && k <= phase[2]! ? '加速(足着地→リリース)' : 'フォロースルー'
-    const here = KEY_EVENTS.filter((e) => a.index[e] === k).map((e) => s.motion.keyframes.find((x) => x.id === e)?.label)
-    $(root, '#playInfo').textContent = `${cur.rep.no}球目 #${cur.rep.pose.frame[k]}  足着地から ${signed(ms, 0)} ms(お手本の時間軸 ${signed(tc * 1000, 0)} ms)  ${where}` +
+    // 今の区間: 最初のキーフレームより前は準備、区間(動作の定義)の中はその名前、最後のキーフレームより後はフォロースルー
+    const at = (e: string) => (a.index as Record<string, number | null>)[e] ?? null
+    const first = at(a.keyEvents[0])
+    const last = at(a.keyEvents[a.keyEvents.length - 1])
+    const ph = md.phases.find((p) => at(p.from) !== null && at(p.to) !== null && k >= at(p.from)! && k <= at(p.to)!)
+    const where = ph ? ph.label : first !== null && k < first ? '準備' : last !== null && k > last ? 'フォロースルー' : ''
+    const here = a.keyEvents.filter((e) => a.index[e] === k).map((e) => md.keyframes.find((x) => x.id === e)?.label)
+    $(root, '#playInfo').textContent = `${cur.rep.no}${U}目 #${cur.rep.pose.frame[k]}  足着地から ${signed(ms, 0)} ms(お手本の時間軸 ${signed(tc * 1000, 0)} ms)  ${where}` +
       (here.length ? `  【${here.join('・')}】` : '') + (inside ? '' : '  (お手本の範囲の外)')
     $<HTMLInputElement>(root, '#seek').value = String(k)
     drawGraphs()
@@ -413,7 +425,7 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
     onFrame(frame) {
       if (!cur) return
       const r = cur.rep
-      // 再生中に球の範囲を過ぎたら、球の始めに戻る
+      // 再生中に1回分の範囲を過ぎたら、その始めに戻る
       if (frame > r.range[1] || frame < r.range[0]) {
         if (!ctx.stage.video.paused) {
           ctx.stage.video.pause()

@@ -1,10 +1,14 @@
 // 1球の特徴量(Python の formlab/features.py と同じ計算)。自分の動画とお手本(OBP)で同じ定義。
-// 名前は「指標@キーフレーム」。名前・単位・扱い(数値比較 / 参考)は動作定義 src/motions/pitching.json に置く。
-// 入力は正規化した座標(両腰の中点が原点、スケールで割った値、投球方向が +x、y は下が正)とキーフレームの添字。
+// 名前は「指標@キーフレーム」。名前・単位・扱い(数値比較 / 参考)は動作定義 src/motions/<動作>.json に置く。
+// 入力は正規化した座標(両腰の中点が原点、スケールで割った値、投球方向(打撃は投手方向)が +x、y は下が正)と
+// キーフレームの添字。打撃はステップ8(motions/batting.json)。
 
+import battingMotion from '../motions/batting.json'
 import pitchingMotion from '../motions/pitching.json'
 import { elbowAngle, elbowHeight, frontKneeAngle, trunkTilt } from './angles'
-import { L_ANKLE, R_ANKLE, type Pts } from './points'
+import type { MotionKind } from './keyframes'
+import { L_ANKLE, NOSE, R_ANKLE, type Pts } from './points'
+import { nanMedian } from './stats'
 
 export interface FeatureDef {
   id: string
@@ -17,8 +21,18 @@ export interface FeatureDef {
 }
 
 export interface MotionDef {
-  motion: string
+  motion: MotionKind
   label: string
+  /** お手本の速さの名前(投球は球速、打撃はバットスピード)。相関・一覧の列に使う */
+  speedLabel: string
+  /** 自分で入力する速さの名前(投球は球速、打撃はスイング速度) */
+  ownSpeedLabel: string
+  /** お手本の左右の列の名前(投げ / 打席) */
+  sideLabel: string
+  /** 1回分の数え方(球 / スイング) */
+  repUnit: string
+  /** 骨格の横向きの正の向きの名前(投球方向 / 投手方向) */
+  directionLabel: string
   keyframes: Array<{ id: string; label: string }>
   phases: Array<{ id: string; label: string; from: string; to: string }>
   series: Array<{ id: string; label: string; unit: string }>
@@ -26,6 +40,13 @@ export interface MotionDef {
 }
 
 export const PITCHING: MotionDef = pitchingMotion as MotionDef
+export const BATTING: MotionDef = battingMotion as MotionDef
+
+export function getMotion(kind: MotionKind): MotionDef {
+  if (kind === 'pitching') return PITCHING
+  if (kind === 'batting') return BATTING
+  throw new Error(`動作の種類が不明です: ${String(kind)}`)
+}
 
 /** 踏み出し幅: 左右の足首の水平距離(正規化済みなら体幹長比) */
 export function strideLength(p: Pts): Float64Array {
@@ -56,4 +77,33 @@ export function pitchingFeatures(p: Pts, t: ArrayLike<number>, fp: number | null
   const ordered: Record<string, number> = {}
   for (const f of PITCHING.features) ordered[f.id] = out[f.id]
   return ordered
+}
+
+/**
+ * 打撃の特徴量(設計書「比較する特徴量」の打撃の5つ)。求められない値は NaN。fp・imp は足着地・インパクトの添字。
+ * head は頭の移動量(headMove で別に求める。正規化の座標は腰の中点が原点なので、ここでは測れない)
+ */
+export function battingFeatures(p: Pts, t: ArrayLike<number>, fp: number | null, imp: number | null, head = NaN): Record<string, number> {
+  const out: Record<string, number> = {
+    'stride_length@foot_plant': at(strideLength(p), fp),
+    'front_knee_angle@impact': at(frontKneeAngle(p), imp),
+    'trunk_tilt@impact': at(trunkTilt(p), imp),
+    head_move: head,
+    'foot_plant_to_impact_ms': fp !== null && imp !== null ? (t[imp] - t[fp]) * 1000 : NaN,
+  }
+  const ordered: Record<string, number> = {}
+  for (const f of BATTING.features) ordered[f.id] = out[f.id]
+  return ordered
+}
+
+/**
+ * 頭の移動量(設計書): 構えの静止時からインパクトまでの鼻(0)の水平移動 ÷ スケール。投手方向が正。
+ * px は平滑化したピクセル座標(正規化の前)、stance は構えの区間 [i0, i1)(スケールを測った区間)。鼻が欠けていれば NaN
+ */
+export function headMove(px: Pts, scale: number, direction: 1 | -1, stance: [number, number], imp: number | null): number {
+  if (imp === null || imp < 0 || imp >= px.x[NOSE].length) return NaN
+  const x0 = nanMedian(px.x[NOSE], stance[0], stance[1])
+  const x1 = px.x[NOSE][imp]
+  if (!Number.isFinite(x0) || !Number.isFinite(x1) || !(scale > 0)) return NaN
+  return ((x1 - x0) / scale) * direction
 }

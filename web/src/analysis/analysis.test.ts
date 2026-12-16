@@ -9,6 +9,7 @@ import {
   commonKnots,
   compareFeatures,
   meanMotion,
+  phaseDifferences,
   piecewiseTime,
   rankByBody,
   referenceStats,
@@ -20,11 +21,11 @@ import {
   type RefStat,
 } from './compare'
 import { CONFIG } from './config'
-import { PITCHING } from './features'
-import { lowestPoint, velocity } from './keyframes'
+import { BATTING, battingFeatures, getMotion, headMove, PITCHING } from './features'
+import { lowestPoint, shoulderTurn, velocity } from './keyframes'
 import { normalize, quietestWindow, trunkLength } from './normalize'
-import { emptyPts, L_ANKLE, L_HIP, L_KNEE, L_SHOULDER, R_ANKLE, R_HIP, R_SHOULDER } from './points'
-import { shakeCheck } from './rep'
+import { emptyPts, L_ANKLE, L_HIP, L_KNEE, L_SHOULDER, NOSE, R_ANKLE, R_HIP, R_SHOULDER } from './points'
+import { KEY_EVENTS, keyEvents, shakeCheck } from './rep'
 import { despike, findSegments, movingMean, stillRuns } from './segment'
 import { butter2Lowpass, butterworthFiltfilt, filtfilt, interpolateGaps, lfilter, lfilterZi } from './smoothing'
 import { arange, interp, nanArgmax, nanMedian, nanStd, searchSorted } from './stats'
@@ -286,7 +287,7 @@ describe('時間合わせ・お手本の平均骨格', () => {
         xy.y[Number(j)][i] = y
       }
     }
-    return { id, t, xy, events: { peak_knee_height: pk, foot_plant: fp, ball_release: br } }
+    return { id, t, xy, events: { peak_knee_height: pk, foot_plant: fp, ball_release: br }, keyEvents: KEY_EVENTS }
   }
 
   it('共通のキーフレームと写し替え', () => {
@@ -306,7 +307,7 @@ describe('時間合わせ・お手本の平均骨格', () => {
   it('自分のキーフレームが共通の時間軸のキーフレームに移る。足着地がなければエラー', () => {
     const mm = meanMotion([player('a', 0.4, 1.0, 1.1, 0.3), player('b', 0.6, 1.2, 1.4, 0.3)], 2)
     const own = player('me', 0.3, 1.3, 1.5)
-    const idx = { peak_knee_height: 36, foot_plant: 156, ball_release: 180 }
+    const idx = { peak_knee_height: 36, foot_plant: 156, ball_release: 180, impact: null }
     const tc = alignRep(own.t, idx, mm)
     expect(tc[36]).toBeCloseTo(mm.knots[0], 9)
     expect(tc[156]).toBeCloseTo(mm.knots[1], 9)
@@ -315,5 +316,65 @@ describe('時間合わせ・お手本の平均骨格', () => {
   })
   it('設定: 比較の人数', () => {
     expect(CONFIG.compare.nMean).toBeLessThanOrEqual(CONFIG.compare.nWidth)
+  })
+
+  /** 打撃の合成の選手: インパクトで前足の膝が前に出る */
+  const batter = (id: string, fp: number, imp: number, amp = 0): PlayerMotion => {
+    const p = player(id, 0, fp, imp)
+    for (let i = 0; i < p.t.length; i++) p.xy.x[L_KNEE][i] = 0.1 + amp * Math.exp(-(((p.t[i] - imp) / 0.05) ** 2))
+    return { ...p, events: { foot_contact: fp, foot_plant: fp, impact: imp }, keyEvents: keyEvents('batting') }
+  }
+  it('打撃: キーフレームは足着地・インパクトの2つで、時間合わせと区間の差ができる', () => {
+    const mm = meanMotion([batter('a', 1.0, 1.12, 0.3), batter('b', 1.2, 1.36, 0.3)], 2, 'batting')
+    expect(mm.keyEvents).toEqual(['foot_plant', 'impact'])
+    mm.knots.forEach((k, i) => expect(k).toBeCloseTo([0, 0.14][i], 12))
+    expect(mm.t[0]).toBeCloseTo(-CONFIG.compare.timeline.batting.beforeSec, 9)
+    const peak = nanArgmax(mm.xy.x[L_KNEE], 0, mm.t.length)!
+    expect(Math.abs(mm.t[peak] - 0.14)).toBeLessThanOrEqual(1 / FS + 1e-9)
+    const own = batter('me', 0.8, 1.0)
+    const idx = { peak_knee_height: null, foot_plant: 96, ball_release: null, impact: 120 }
+    const tc = alignRep(own.t, idx, mm)
+    expect(tc[96]).toBeCloseTo(0, 9)
+    expect(tc[120]).toBeCloseTo(0.14, 9)
+    const ph = phaseDifferences(tc, own.xy, mm, BATTING)
+    expect(ph.map((x) => x.id)).toEqual(['swing'])
+  })
+})
+
+describe('打撃の特徴量・インパクト(ステップ8)', () => {
+  it('動作の定義: 打撃の指標と扱い', () => {
+    expect(getMotion('batting')).toBe(BATTING)
+    expect(BATTING.features.filter((f) => f.mode === 'numeric').map((f) => f.id)).toEqual([
+      'stride_length@foot_plant',
+      'front_knee_angle@impact',
+      'trunk_tilt@impact',
+    ])
+    expect(keyEvents('batting')).toEqual(['foot_plant', 'impact'])
+    expect(keyEvents('pitching')).toEqual(['peak_knee_height', 'foot_plant', 'ball_release'])
+  })
+  it('足着地・インパクトがなければ NaN、頭の移動量はそのまま入る', () => {
+    const p = emptyPts(5)
+    const f = battingFeatures(p, [0, 1, 2, 3, 4], null, null, 0.5)
+    expect(Object.keys(f)).toEqual(BATTING.features.map((x) => x.id))
+    expect(f['stride_length@foot_plant']).toBeNaN()
+    expect(f['foot_plant_to_impact_ms']).toBeNaN()
+    expect(f.head_move).toBe(0.5)
+  })
+  it('頭の移動量: 構えからの鼻の水平移動 ÷ スケール。投手方向が正', () => {
+    const px = emptyPts(40)
+    for (let i = 0; i < 40; i++) px.x[NOSE][i] = i >= 30 ? 560 : 500
+    expect(headMove(px, 120, 1, [0, 10], 35)).toBeCloseTo(0.5, 12)
+    expect(headMove(px, 120, -1, [0, 10], 35)).toBeCloseTo(-0.5, 12)
+    expect(headMove(px, 120, 1, [0, 10], null)).toBeNaN()
+  })
+  it('肩の幅: 探す範囲の後半で幅が負になっても、範囲の最初の向きで符号を決める', () => {
+    const xy = emptyPts(60)
+    for (let i = 0; i < 60; i++) {
+      xy.x[L_SHOULDER][i] = Math.max(-50, i < 10 ? 50 : 50 - (i - 9) * 10)
+      xy.x[R_SHOULDER][i] = 0
+    }
+    expect(shoulderTurn(xy, 0, 60, 30, 0.4)).toBe(12)
+    for (let i = 0; i < 60; i++) xy.x[L_SHOULDER][i] *= -1
+    expect(shoulderTurn(xy, 0, 60, 30, 0.4)).toBe(12)
   })
 })

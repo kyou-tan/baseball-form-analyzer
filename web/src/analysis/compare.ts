@@ -8,6 +8,7 @@
 //   5. 優先順位 = |球速との相関 r| × |z|。|r| < minAbsR の指標と「参考」の指標は順位づけに使わない
 //   6. 自分の球ごとのばらつきが幅の repeatSdRatio 倍を超える指標は「再現性の課題」
 //
+// 動作の種類(投球・打撃)ごとにキーフレームが違う(投球: 足上げ最高点・足着地・リリース、打撃: 足着地・インパクト)。
 // お手本の平均骨格: 5名の動きを、キーフレームの時刻を5名の平均にそろえるよう区間ごとに直線で伸び縮みさせ、
 // 共通の時間軸(足着地 = 0 秒、120Hz)の上で点ごとに平均する。
 // 自分の1球の時間合わせ: キーフレームを共通の時間軸のキーフレームに合わせ、その間を直線で伸び縮みさせる
@@ -17,12 +18,13 @@ import { LANDMARK_NAMES } from '../pose/poseExport'
 import { angleSeries, type SeriesName } from './angles'
 import { CONFIG } from './config'
 import type { FeatureDef, MotionDef } from './features'
+import type { MotionKind } from './keyframes'
 import { emptyPts, hipMid, N_POINTS, type Pts } from './points'
-import { KEY_EVENTS, type KeyEvent } from './rep'
+import { keyEvents, type KeyEvent } from './rep'
 import { arange, interp, nanMean, nanStats, nanStd } from './stats'
 
 // ---------------------------------------------------------------------------
-// お手本データの形(web/public/references/pitching/)
+// お手本データの形(web/public/references/pitching/・batting/)
 // ---------------------------------------------------------------------------
 export interface IndexEntry {
   id: string
@@ -30,12 +32,18 @@ export interface IndexEntry {
   height_m: number
   mass_kg: number
   age_yrs: number | null
-  throws: 'R' | 'L'
+  /** 投げ腕(投球) */
+  throws?: 'R' | 'L'
+  /** 打席(打撃) */
+  bats?: 'R' | 'L'
   mirrored: boolean
   level: string
+  /** 投球は球速、打撃はバットスピード(最大)の選手平均(mph) */
   speed_mph: number
-  n_pitches: number
-  rep_pitch: string
+  n_pitches?: number
+  rep_pitch?: string
+  n_swings?: number
+  rep_swing?: string
   /** 特徴量の選手平均 */
   features: Record<string, number | null>
 }
@@ -173,20 +181,23 @@ export interface PlayerMotion {
   xy: Pts
   /** 秒 */
   events: Record<string, number | null>
+  /** 時間合わせに使うキーフレーム(投球は足上げ最高点・足着地・リリース、打撃は足着地・インパクト) */
+  keyEvents: readonly KeyEvent[]
 }
 
-/** 足上げ最高点・足着地・リリースの時刻。どれかがない、または順番が逆なら null */
-export function keyTimes(p: PlayerMotion): [number, number, number] | null {
-  const ts = KEY_EVENTS.map((k) => p.events[k])
+/** キーフレームの時刻(keyEvents の順)。どれかがない、または順番が逆なら null */
+export function keyTimes(p: PlayerMotion): number[] | null {
+  const ts = p.keyEvents.map((k) => p.events[k])
   if (ts.some((v) => v === null || v === undefined)) return null
-  const [a, b, c] = ts as number[]
-  return a < b && b < c ? [a, b, c] : null
+  const v = ts as number[]
+  for (let i = 1; i < v.length; i++) if (!(v[i - 1] < v[i])) return null
+  return v
 }
 
 const NAME_TO_INDEX = new Map<string, number>(LANDMARK_NAMES.map((n, i) => [n, i]))
 
 /** 選手 JSON を読み、正規化する */
-export function loadPlayer(data: PlayerJson): PlayerMotion {
+export function loadPlayer(data: PlayerJson, motion: MotionKind = 'pitching'): PlayerMotion {
   const n = data.frames.length
   const raw = emptyPts(n)
   const t = new Float64Array(n)
@@ -210,7 +221,7 @@ export function loadPlayer(data: PlayerJson): PlayerMotion {
   }
   const events: Record<string, number | null> = {}
   for (const [k, v] of Object.entries(data.events_ms)) events[k] = v === null ? null : v / 1000
-  return { id: data.id, t, xy, events }
+  return { id: data.id, t, xy, events, keyEvents: keyEvents(motion) }
 }
 
 /**
@@ -236,8 +247,9 @@ export function piecewiseTime(t: ArrayLike<number>, src: number[], dst: number[]
 export interface MeanMotion {
   /** 共通の時間軸(秒、足着地 = 0) */
   t: Float64Array
-  /** 足上げ最高点・足着地・リリースの時刻(共通の時間軸) */
-  knots: [number, number, number]
+  /** キーフレーム(keyEvents の順)の時刻(共通の時間軸) */
+  knots: number[]
+  keyEvents: readonly KeyEvent[]
   /** 上位 nMean 名の平均骨格 */
   xy: Pts
   /** 平均に入った人数(各コマ) */
@@ -251,18 +263,24 @@ export interface MeanMotion {
 }
 
 /** キーフレームの時刻(足着地からの差)の選手平均 */
-export function commonKnots(players: PlayerMotion[]): [number, number, number] {
-  const rel = players.map(keyTimes).filter((k): k is [number, number, number] => k !== null).map((k) => k.map((v) => v - k[1]))
+export function commonKnots(players: PlayerMotion[]): number[] {
+  const rel = players
+    .map((p) => ({ k: keyTimes(p), fp: p.keyEvents.indexOf('foot_plant') }))
+    .filter((x): x is { k: number[]; fp: number } => x.k !== null)
+    .map(({ k, fp }) => k.map((v) => v - k[fp]))
   if (rel.length === 0) throw new Error('キーフレームのそろった選手がいません')
-  return [0, 1, 2].map((c) => rel.reduce((s, r) => s + r[c], 0) / rel.length) as [number, number, number]
+  return rel[0].map((_, c) => rel.reduce((s, r) => s + r[c], 0) / rel.length)
 }
 
 /** 選手の動きを共通の時間軸 grid に写す(範囲の外は NaN。欠けのある点は写さない) */
+const TIME_EPS = 1e-9 // 時間の比較の余裕(秒)
+
 export function resampleToCommon(p: PlayerMotion, knots: number[], grid: Float64Array): Pts {
   const tc = piecewiseTime(p.t, keyTimes(p)!, knots)
   const out = emptyPts(grid.length)
-  const t0 = tc[0]
-  const t1 = tc[tc.length - 1]
+  // 端の一致は浮動小数の誤差で揺れる(numpy の arange と作り方が違う)ので、1e-9 秒の余裕をとる(Python と同じ)
+  const t0 = tc[0] - TIME_EPS
+  const t1 = tc[tc.length - 1] + TIME_EPS
   for (let j = 0; j < N_POINTS; j++) {
     for (const [src, dst] of [[p.xy.x[j], out.x[j]], [p.xy.y[j], out.y[j]]] as const) {
       if (!src.every(Number.isFinite)) continue
@@ -275,13 +293,14 @@ export function resampleToCommon(p: PlayerMotion, knots: number[], grid: Float64
 const SERIES: SeriesName[] = ['front_knee_angle', 'trunk_tilt', 'elbow_angle', 'elbow_height']
 
 /** playersWidth(体格の近い順、nWidth 名)から、平均骨格と角度の幅を作る */
-export function meanMotion(playersWidth: PlayerMotion[], nMean: number): MeanMotion {
+export function meanMotion(playersWidth: PlayerMotion[], nMean: number, motion: MotionKind = 'pitching'): MeanMotion {
   const cc = CONFIG.compare
+  const tl = cc.timeline[motion]
   const usable = playersWidth.filter((p) => keyTimes(p) !== null)
   const top = usable.slice(0, nMean)
   const knots = commonKnots(top)
   const dt = cc.gridDt
-  const grid = arange(knots[0] - cc.beforePeakSec, knots[2] + cc.afterReleaseSec + dt / 2, dt)
+  const grid = arange(knots[0] - tl.beforeSec, knots[knots.length - 1] + tl.afterSec + dt / 2, dt)
   const g = grid.length
   const each = usable.map((p) => resampleToCommon(p, knots, grid))
   const topEach = each.slice(0, nMean)
@@ -311,7 +330,7 @@ export function meanMotion(playersWidth: PlayerMotion[], nMean: number): MeanMot
       bandSd[k][i] = nanStd(all, 1)
     }
   }
-  return { t: grid, knots, xy, count, curves, bandMean, bandSd, ids: usable.map((p) => p.id) }
+  return { t: grid, knots, keyEvents: keyEvents(motion), xy, count, curves, bandMean, bandSd, ids: usable.map((p) => p.id) }
 }
 
 // ---------------------------------------------------------------------------
@@ -319,10 +338,10 @@ export function meanMotion(playersWidth: PlayerMotion[], nMean: number): MeanMot
 // ---------------------------------------------------------------------------
 /** 自分の各コマの、共通の時間軸での時刻(t: 実時間 秒、index: キーフレーム → 添字) */
 export function alignRep(t: ArrayLike<number>, index: Record<KeyEvent, number | null>, mean: MeanMotion): Float64Array {
-  const names = KEY_EVENTS.filter((k) => index[k] !== null)
+  const names = mean.keyEvents.filter((k) => index[k] !== null && index[k] !== undefined)
   if (!names.includes('foot_plant') || names.length < 2) throw new Error('時間合わせには足着地ともう1つのキーフレームが必要です')
   const src = names.map((k) => t[index[k]!])
-  const dst = names.map((k) => mean.knots[KEY_EVENTS.indexOf(k)])
+  const dst = names.map((k) => mean.knots[mean.keyEvents.indexOf(k)])
   return piecewiseTime(t, src, dst)
 }
 
@@ -336,8 +355,8 @@ export function meanFrameAt(mean: MeanMotion, tc: number): number {
 export function phaseDifferences(tCommon: Float64Array, xy: Pts, mean: MeanMotion, motion: MotionDef): Array<{ id: string; label: string; diff: Record<string, number> }> {
   const own = angleSeries(xy)
   return motion.phases.map((ph) => {
-    const t0 = mean.knots[KEY_EVENTS.indexOf(ph.from as KeyEvent)]
-    const t1 = mean.knots[KEY_EVENTS.indexOf(ph.to as KeyEvent)]
+    const t0 = mean.knots[mean.keyEvents.indexOf(ph.from as KeyEvent)]
+    const t1 = mean.knots[mean.keyEvents.indexOf(ph.to as KeyEvent)]
     const diff: Record<string, number> = {}
     for (const k of CONFIG.compare.phaseSeries) {
       const d: number[] = []

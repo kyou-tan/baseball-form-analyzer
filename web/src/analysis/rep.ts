@@ -3,9 +3,10 @@
 //
 // 正規化は設計書どおり: スケール = 範囲の始め〜足着地で最も静かな区間の体幹長、向き = 構え → 足着地の腰の移動。
 // キーフレームを手で直したとき(overrides)は、直した足着地で正規化し直す。
+// 打撃(素振り)はステップ8: キーフレームは足着地・インパクト。頭の移動量は構え(スケールを測った区間)からの鼻の移動。
 
 import { CONFIG } from './config'
-import { pitchingFeatures } from './features'
+import { battingFeatures, getMotion, headMove, pitchingFeatures } from './features'
 import { detectKeyframes, type Keyframes, type MotionKind } from './keyframes'
 import { bodyScale, facingDirection, normalize } from './normalize'
 import { L_HIP, R_HIP, type Pts } from './points'
@@ -13,11 +14,18 @@ import type { PoseData } from './poseData'
 import { cleanPoints } from './smoothing'
 import { nanMedian, searchSorted } from './stats'
 
-/** お手本(OBP)のイベント名。自分のキーフレームもこの名前で持つ */
-export const KEY_EVENTS = ['peak_knee_height', 'foot_plant', 'ball_release'] as const
-export type KeyEvent = (typeof KEY_EVENTS)[number]
+/** お手本(OBP)のイベント名。自分のキーフレームもこの名前で持つ(投球の3つと打撃のインパクト) */
+export const ALL_KEY_EVENTS = ['peak_knee_height', 'foot_plant', 'ball_release', 'impact'] as const
+export type KeyEvent = (typeof ALL_KEY_EVENTS)[number]
+/** 投球のキーフレーム */
+export const KEY_EVENTS: readonly KeyEvent[] = ['peak_knee_height', 'foot_plant', 'ball_release']
 
-/** キーフレームのコマ番号(手で直した値で上書きする) */
+/** 動作のキーフレーム(時間合わせ・修正画面の順。投球は足上げ最高点・足着地・リリース、打撃は足着地・インパクト) */
+export function keyEvents(motion: MotionKind): KeyEvent[] {
+  return getMotion(motion).keyframes.map((k) => k.id as KeyEvent)
+}
+
+/** キーフレームのコマ番号(手で直した値で上書きする)。その動作で使わないものは null */
 export type KeyFrameNumbers = Record<KeyEvent, number | null>
 
 export interface ShakeResult {
@@ -31,6 +39,9 @@ export interface ShakeResult {
 }
 
 export interface RepAnalysis {
+  motion: MotionKind
+  /** この動作のキーフレーム */
+  keyEvents: KeyEvent[]
   pose: PoseData
   /** 自動検出の結果 */
   detected: Keyframes
@@ -66,7 +77,7 @@ export function stage2Search(pose: PoseData): [number, number] {
 }
 
 /**
- * 揺れの判定: 足上げ最高点の windowSec 前〜足上げ最高点(軸足が確実に地面に着いている区間)に、
+ * 揺れの判定: 足上げ最高点(打撃は足着地)の windowSec 前〜その時点(軸足が確実に地面に着いている区間)に、
  * 軸足が区間の最初の refSec 秒の位置からどれだけ動いたか(スケール比)。三脚ならほぼ動かない前提
  */
 export function shakeCheck(smoothPx: Pts, scale: number, peakKnee: number, fps: number): ShakeResult {
@@ -84,21 +95,23 @@ export function shakeCheck(smoothPx: Pts, scale: number, peakKnee: number, fps: 
   return { move, reference: move > c.maxMove, from, to: peakKnee }
 }
 
-const detectedFrames = (kf: Keyframes): KeyFrameNumbers => ({
-  peak_knee_height: kf.peakKnee,
-  foot_plant: kf.footPlant,
-  ball_release: kf.release,
-})
+/** 自動検出の結果をキーフレーム名で(その動作で使わないものは null) */
+export function detectedFrames(kf: Keyframes, events: readonly KeyEvent[]): KeyFrameNumbers {
+  const all: KeyFrameNumbers = { peak_knee_height: kf.peakKnee, foot_plant: kf.footPlant, ball_release: kf.release, impact: kf.impact }
+  const out = { peak_knee_height: null, foot_plant: null, ball_release: null, impact: null } as KeyFrameNumbers
+  for (const k of events) out[k] = all[k]
+  return out
+}
 
-/** 1球を解析する。今は投球だけ(打撃の特徴量はステップ8) */
+/** 1球(打撃は1スイング)を解析する */
 export function analyzeRep(pose: PoseData, motion: MotionKind = 'pitching', overrides: Partial<KeyFrameNumbers> = {}): RepAnalysis {
-  if (motion !== 'pitching') throw new Error('打撃の比較はステップ8で作ります')
+  const events = keyEvents(motion)
   const t = pose.tReal
   const smoothPx = cleanPoints(pose.xy, pose.vis, t, true)
   const detected = detectKeyframes(pose, motion, stage2Search(pose), smoothPx)
-  const frames = { ...detectedFrames(detected) }
+  const frames = detectedFrames(detected, events)
   const manual: Partial<Record<KeyEvent, boolean>> = {}
-  for (const k of KEY_EVENTS) {
+  for (const k of events) {
     const v = overrides[k]
     if (v !== undefined && v !== frames[k]) {
       frames[k] = v
@@ -123,7 +136,7 @@ export function analyzeRep(pose: PoseData, motion: MotionKind = 'pitching', over
   const xy = normalize(smoothPx, scale, direction)
 
   const index = {} as Record<KeyEvent, number | null>
-  for (const k of KEY_EVENTS) {
+  for (const k of ALL_KEY_EVENTS) {
     const f = frames[k]
     if (f === null) index[k] = null
     else {
@@ -131,12 +144,21 @@ export function analyzeRep(pose: PoseData, motion: MotionKind = 'pitching', over
       index[k] = i < pose.frame.length && pose.frame[i] === f ? i : null
     }
   }
-  if (index.ball_release === null) notes.push('リリースが見つからない')
-  const features = pitchingFeatures(xy, t, index.foot_plant, index.ball_release)
+  let features: Record<string, number>
+  // 揺れを測る区間の終わり: 投球は足上げ最高点、打撃は足着地(打撃では足上げ最高点を使わない)
+  let shakeEnd: number | null
+  if (motion === 'pitching') {
+    if (index.ball_release === null) notes.push('リリースが見つからない')
+    features = pitchingFeatures(xy, t, index.foot_plant, index.ball_release)
+    shakeEnd = index.peak_knee_height
+  } else {
+    if (index.impact === null && !notes.some((n) => n.startsWith('インパクト'))) notes.push('インパクトが見つからない')
+    const head = headMove(smoothPx, scale, direction, window, index.impact)
+    features = battingFeatures(xy, t, index.foot_plant, index.impact, head)
+    shakeEnd = index.foot_plant
+  }
   const shake: ShakeResult =
-    index.peak_knee_height === null
-      ? { move: NaN, reference: false, from: 0, to: 0 }
-      : shakeCheck(smoothPx, scale, index.peak_knee_height, pose.fpsReal)
-  if (Number.isNaN(shake.move)) notes.push('軸足か足上げ最高点が見えず、揺れを測れない')
-  return { pose, detected, frames, manual, t, smoothPx, xy, scale, scaleWindow: window, direction, index, features, shake, notes }
+    shakeEnd === null ? { move: NaN, reference: false, from: 0, to: 0 } : shakeCheck(smoothPx, scale, shakeEnd, pose.fpsReal)
+  if (Number.isNaN(shake.move)) notes.push(`軸足か${motion === 'pitching' ? '足上げ最高点' : '足着地'}が見えず、揺れを測れない`)
+  return { motion, keyEvents: events, pose, detected, frames, manual, t, smoothPx, xy, scale, scaleWindow: window, direction, index, features, shake, notes }
 }

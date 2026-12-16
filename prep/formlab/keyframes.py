@@ -144,7 +144,8 @@ def detect_keyframes(pose: PoseData, motion: str, cfg: dict, search: tuple[int, 
     plant = None
     if np.isfinite(ground_y):
         # 足が上がっている(地面から離れた)ところを過ぎてから探す
-        lifted = np.flatnonzero((ground_y - ankle[first:anchor, 1]) / sc > kc["foot_lifted"])
+        lift_min = kc["foot_lifted_batting"] if motion == "batting" else kc["foot_lifted"]
+        lifted = np.flatnonzero((ground_y - ankle[first:anchor, 1]) / sc > lift_min)
         start = first + int(lifted[0]) if len(lifted) else first
         for i in range(start, anchor + 1):
             near = (ground_y - ankle[i, 1]) / sc < kc["foot_ground_tol"]
@@ -190,7 +191,11 @@ def detect_keyframes(pose: PoseData, motion: str, cfg: dict, search: tuple[int, 
 def shoulder_turn(xy: np.ndarray, start: int, end: int, max_search: int, ratio: float) -> int | None:
     """[start, end) で、両肩の見かけの幅が最大になってから ratio 倍まで狭まったコマ(添字)。
 
-    幅は左肩と右肩の x の差。符号は start 付近の幅の向きに揃える。最大は start から max_search コマの間で探す。
+    幅は左肩と右肩の x の差。符号は start 付近(最大を探す範囲の最初の 1/4)の幅の向きに揃える。
+    最大は start から max_search コマの間で探す。
+    2026-12-17 ステップ8: 符号を「最大を探す範囲全体の中央値」から「最初の 1/4 の中央値」に変えた。速いスイングでは
+    範囲の後半で肩が投手側へ回りきって幅が負になり、全体の中央値が負になって符号を取り違えていた(OBP 677スイング中
+    検出できたのは 135 → 変更後 667)
     ratio 倍をまたぐ前後2コマのうち、ratio 倍に近い方を返す。見つからなければ None。
     """
     w = xy[:, L_SHOULDER, 0] - xy[:, R_SHOULDER, 0]
@@ -199,7 +204,9 @@ def shoulder_turn(xy: np.ndarray, start: int, end: int, max_search: int, ratio: 
         return None
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        sign = 1.0 if np.nanmedian(head) >= 0 else -1.0
+        first = head[: max(1, len(head) // 4)]
+        sign = 1.0 if np.isfinite(first).any() and np.nanmedian(first) >= 0 else (
+            -1.0 if np.isfinite(first).any() else (1.0 if np.nanmedian(head) >= 0 else -1.0))
     w = w * sign
     m = _nanargmax(w, start, start + max_search)
     if m is None or not w[m] > 0:

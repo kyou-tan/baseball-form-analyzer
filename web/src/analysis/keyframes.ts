@@ -132,8 +132,9 @@ export function detectKeyframes(pose: PoseData, motion: MotionKind, search?: [nu
   let plant: number | null = null
   if (Number.isFinite(groundY)) {
     let start = first
+    const liftMin = motion === 'batting' ? kc.footLiftedBatting : kc.footLifted
     for (let i = first; i < anchor; i++) {
-      if ((groundY - ankle.y[i]) / sc > kc.footLifted) {
+      if ((groundY - ankle.y[i]) / sc > liftMin) {
         start = i
         break
       }
@@ -178,12 +179,17 @@ export function detectKeyframes(pose: PoseData, motion: MotionKind, search?: [nu
   return kf
 }
 
-/** [start, end) で、両肩の見かけの幅が最大になってから ratio 倍まで狭まったコマ(添字)。見つからなければ null */
+/**
+ * [start, end) で、両肩の見かけの幅が最大になってから ratio 倍まで狭まったコマ(添字)。見つからなければ null。
+ * 幅の符号は、最大を探す範囲の最初の 1/4 の中央値の向きにそろえる(2026-12-17 ステップ8: 範囲全体の中央値だと、
+ * 速いスイングで範囲の後半に肩が回りきって幅が負になり、符号を取り違えた。OBP 677スイングで検出 135 → 667)
+ */
 export function shoulderTurn(xy: Pts, start: number, end: number, maxSearch: number, ratio: number): number | null {
   const raw = xy.x[L_SHOULDER].map((x, i) => x - xy.x[R_SHOULDER][i])
   const headMed = nanMedian(raw, start, start + maxSearch)
   if (Number.isNaN(headMed)) return null
-  const sign = headMed >= 0 ? 1 : -1
+  const firstMed = nanMedian(raw, start, start + Math.max(1, Math.floor(Math.min(maxSearch, raw.length - start) / 4)))
+  const sign = (Number.isNaN(firstMed) ? headMed : firstMed) >= 0 ? 1 : -1
   const w = raw.map((v) => v * sign)
   const m = nanArgmax(w, start, start + maxSearch)
   if (m === null || !(w[m] > 0)) return null

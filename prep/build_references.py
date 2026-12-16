@@ -1,14 +1,16 @@
-"""お手本データ(OBP 投球)を前処理して、アプリに同梱する JSON を作る(ステップ4)。
+"""お手本データ(OBP 投球・打撃)を前処理して、アプリに同梱する JSON を作る(ステップ4、打撃はステップ8)。
 
-使い方(prep フォルダで。先に OBP のデータを prep/data/raw/obp/ に置く。置き方は docs/progress.md):
+使い方(prep フォルダで。先に OBP のデータを prep/data/raw/obp/(打撃は obp/hitting/)に置く。置き方は docs/progress.md):
   .venv\\Scripts\\python build_references.py            JSON を web/public/references/pitching/ に書き出す
   .venv\\Scripts\\python build_references.py --check    書き出さずに、前処理が正しいかの確認だけ表示する
   .venv\\Scripts\\python build_references.py --plots    確認用の図を prep/out/obp/ に描く(--check と併用可)
+  --motion batting を付けると打撃(web/public/references/batting/、図は prep/out/obp_batting/)
 
-出力(OBP 由来なので CC BY-NC-SA 4.0。LICENSE と README.md も同じフォルダに置く):
-  index.json         選手の一覧(身長・体重・投げ腕・競技レベル・平均球速・特徴量の選手平均)
+出力(OBP 由来なので CC BY-NC-SA 4.0。LICENSE と README.md は references/ の直下):
+  index.json         選手の一覧(身長・体重・投げ腕/打席・競技レベル・平均球速/バットスピード・特徴量の選手平均)
   p_<選手>.json      代表球(球速が選手の中央値に近い1球)の 120Hz の真横 2D 座標とイベント
-  correlations.json  特徴量(選手平均)と球速(選手平均)の相関
+                     (打撃は b_<選手>.json。バットスピードが選手の中央値に近い1スイング)
+  correlations.json  特徴量(選手平均)と球速(打撃はバットスピード。選手平均)の相関
 """
 
 from __future__ import annotations
@@ -25,15 +27,25 @@ import numpy as np
 from config import CONFIG
 from formlab import obp
 from formlab.features import PITCHING_FEATURES, fisher_ci95, pearson
+from formlab.motions import get_motion
 
 PREP = Path(__file__).resolve().parent
 RAW = PREP / "data" / "raw" / "obp"
 OUT = PREP.parent / "web" / "public" / "references" / "pitching"
 PLOTS = PREP / "out" / "obp"
+# 動作ごとの置き場所: 元データ・出力・図・選手 ID の頭文字
+PATHS = {
+    "pitching": (RAW, OUT, PLOTS, "p"),
+    "batting": (RAW / "hitting", OUT.parent / "batting", PREP / "out" / "obp_batting", "b"),
+}
 
 
-def player_id(user: str) -> str:
-    return f"p_{int(user):04d}"
+def player_id(user: str, prefix: str = "p") -> str:
+    return f"{prefix}_{int(user):04d}"
+
+
+def foot_plant_event(cfg: dict, motion: str) -> str:
+    return cfg["obp"]["foot_plant_event" if motion == "pitching" else "foot_plant_event_batting"]
 
 
 def _num(x: float, digits: int) -> float | None:
@@ -47,40 +59,49 @@ def nanmean(values: list[float]) -> float:
         return float(np.nanmean(values)) if values else float("nan")
 
 
-def build(cfg: dict) -> tuple[list[dict], dict[str, dict], dict[str, dict], dict[str, list[obp.PreparedPitch]]]:
+def build(cfg: dict, motion: str = "pitching") -> tuple[list[dict], dict[str, dict], dict[str, dict], dict[str, list[obp.PreparedPitch]]]:
     """(index, 選手 JSON, correlations, 選手ごとの前処理済みの球) を作る。"""
-    oc = cfg["obp"]
-    pitches = obp.load_pitches(RAW)
-    prepared = [obp.prepare_pitch(p, cfg) for p in pitches]
+    spec = get_motion(motion)
+    raw, _, _, prefix = PATHS[motion]
+    fp_event = foot_plant_event(cfg, motion)
+    trials = obp.load_pitches(raw) if motion == "pitching" else obp.load_swings(raw)
+    prepared = [obp.prepare_pitch(p, cfg, motion=motion) for p in trials]
     by_user: dict[str, list[obp.PreparedPitch]] = {}
     for pp in prepared:
         by_user.setdefault(pp.pitch.user, []).append(pp)
 
     index, players = [], {}
     for user, pps in by_user.items():
-        rep = obp.representative([pp.pitch for pp in pps], oc["foot_plant_event"])
+        if motion == "pitching":
+            rep = obp.representative([pp.pitch for pp in pps], fp_event)
+        else:
+            rep = obp.representative_swing([pp.pitch for pp in pps], fp_event)
         rp = next(pp for pp in pps if pp.pitch is rep)
-        pid = player_id(user)
-        feats = {k: nanmean([pp.features[k] for pp in pps]) for k in PITCHING_FEATURES}
-        index.append({
+        pid = player_id(user, prefix)
+        feats = {k: nanmean([pp.features[k] for pp in pps]) for k in spec.features}
+        entry = {
             "id": pid,
             "obp_user": user,
             "height_m": round(rep.height_m, 4),
             "mass_kg": round(rep.mass_kg, 2),
             "age_yrs": rep.age_yrs,
-            "throws": rep.throws,
-            "mirrored": rep.mirrored,
-            "level": rep.level,
-            "speed_mph": round(float(np.mean([pp.pitch.speed_mph for pp in pps])), 2),
-            "n_pitches": len(pps),
-            "rep_pitch": rep.session_pitch,
-            "features": {k: _num(v, 4) for k, v in feats.items()},
-        })
-        players[pid] = player_json(pid, rp, cfg)
+        }
+        if motion == "pitching":
+            entry.update(throws=rep.throws, mirrored=rep.mirrored, level=rep.level,
+                         speed_mph=round(float(np.mean([pp.pitch.speed_mph for pp in pps])), 2),
+                         n_pitches=len(pps), rep_pitch=rep.session_pitch)
+        else:
+            # speed_mph はバットスピード(最大)の選手平均(投球の球速と同じ列名にして、アプリで同じように扱う)
+            entry.update(bats=rep.bats, mirrored=rep.mirrored, level=rep.level,
+                         speed_mph=round(float(np.mean([pp.pitch.speed_mph for pp in pps])), 2),
+                         n_swings=len(pps), rep_swing=rep.session_swing)
+        entry["features"] = {k: _num(v, 4) for k, v in feats.items()}
+        index.append(entry)
+        players[pid] = player_json(pid, rp, cfg, motion)
 
     speeds = np.array([e["speed_mph"] for e in index])
     correlations = {}
-    for k in PITCHING_FEATURES:
+    for k in spec.features:
         x = np.array([np.nan if e["features"][k] is None else e["features"][k] for e in index])
         r, n = pearson(x, speeds)
         lo, hi = fisher_ci95(r, n)
@@ -88,7 +109,7 @@ def build(cfg: dict) -> tuple[list[dict], dict[str, dict], dict[str, dict], dict
     return index, players, correlations, by_user
 
 
-def player_json(pid: str, pp: obp.PreparedPitch, cfg: dict) -> dict:
+def player_json(pid: str, pp: obp.PreparedPitch, cfg: dict, motion: str = "pitching") -> dict:
     """選手 JSON(設計書「データ形式」)。座標は真横 2D の m(横 = 投球方向が正、縦 = 下が正)で、
     自分の動画と同じ平滑化(Butterworth 12Hz の前後両方向)の後・正規化の前。アプリ側で平滑化し直さない。"""
     oc = cfg["obp"]
@@ -103,18 +124,19 @@ def player_json(pid: str, pp: obp.PreparedPitch, cfg: dict) -> dict:
                 pts[name] = [round(float(x), digits), round(float(y), digits)]
         frames.append({"t_ms": round(float(t) * 1000, 1), "pts": pts})
     events_ms = {k: (None if v is None else round(v * 1000, 1)) for k, v in p.events.items()}
+    head = {"id": pid, "obp_user": p.user}
+    if motion == "pitching":
+        head.update(session_pitch=p.session_pitch, fps=oc["out_hz"], throws=p.throws)
+    else:
+        head.update(session_swing=p.session_swing, fps=oc["out_hz"], bats=p.bats)
     return {
-        "id": pid,
-        "obp_user": p.user,
-        "session_pitch": p.session_pitch,
-        "fps": oc["out_hz"],
-        "throws": p.throws,
+        **head,
         "mirrored": p.mirrored,
         "speed_mph": p.speed_mph,
         "height_m": round(p.height_m, 4),
         "mass_kg": round(p.mass_kg, 2),
         "trunk_length_m": round(pp.scale_m, 4),
-        "foot_plant_event": oc["foot_plant_event"],
+        "foot_plant_event": foot_plant_event(cfg, motion),
         "events_ms": events_ms,
         "features": {k: _num(v, 4) for k, v in pp.features.items()},
         "frames": frames,
@@ -259,27 +281,183 @@ def plots(cfg: dict, index: list[dict], by_user: dict, correlations: dict) -> No
     print(f"図: {PLOTS / 'sticks.png'}、{PLOTS / 'correlations.png'}")
 
 
+def check_batting(cfg: dict, index: list[dict], correlations: dict, by_user: dict) -> None:
+    """打撃の前処理が正しいかの確認と、アプリの検出ルールと OBP のイベントの差(数値を表示するだけ)。"""
+    from formlab.features import BATTING_FEATURES
+    from formlab.keyframes import detect_keyframes, shoulder_turn
+
+    fp_ev = foot_plant_event(cfg, "batting")
+    pps = [pp for v in by_user.values() for pp in v]
+    print(f"スイング {len(pps)}・選手 {len(index)}(右打ち {sum(e['bats'] == 'R' for e in index)}・"
+          f"左打ち {sum(e['bats'] == 'L' for e in index)} は左右反転)")
+    for ev in ("foot_contact", "foot_plant", "impact"):
+        miss = [pp.pitch.session_swing for pp in pps if pp.pitch.events[ev] is None]
+        print(f"  {ev} のイベントがないスイング {len(miss)}"
+              + ("(コンタクトより後に記録された足着地を含む)" if ev != "impact" else ""))
+    print(f"代表スイングに足着地がない選手: {[e['id'] for e in index if e['features']['stride_length@foot_plant'] is None]}")
+    hs = np.array([e["height_m"] for e in index]) * 100
+    ws = np.array([e["mass_kg"] for e in index])
+    print(f"身長 {hs.min():.0f}〜{hs.max():.0f}cm(中央値 {np.median(hs):.0f})、体重 {ws.min():.0f}〜{ws.max():.0f}kg"
+          f"(中央値 {np.median(ws):.0f})、バットスピード {min(e['speed_mph'] for e in index):.1f}〜"
+          f"{max(e['speed_mph'] for e in index):.1f}mph")
+
+    # 1. 向き: 足着地で前足(左)の足首が軸足より投手側(+x)、インパクトで手首が腰より投手側
+    ahead, lead = [], []
+    for pp in pps:
+        fp, imp = pp.index[fp_ev], pp.index["impact"]
+        if fp is not None:
+            ahead.append(pp.xy[fp, obp.L_ANKLE, 0] > pp.xy[fp, obp.R_ANKLE, 0])
+        if imp is not None:
+            lead.append(np.nanmean(pp.xy[imp, [obp.L_WRIST, obp.R_WRIST], 0]) > 0)
+    print(f"足着地で前足の足首が軸足より投手側: {np.mean(ahead) * 100:.0f}%、インパクトで両手首の平均が腰より投手側: "
+          f"{np.mean(lead) * 100:.0f}%")
+    start = [(pp.pitch.events[fp_ev] - pp.t[0]) for pp in pps if pp.pitch.events[fp_ev] is not None]
+    print(f"記録の始まり〜足着地: 中央値 {np.median(start):.2f}秒(最小 {np.min(start):.2f}、10% 点 {np.percentile(start, 10):.2f})")
+
+    # 2. アプリの検出ルールと OBP のイベントの差(検出 − OBP)。OBP は平滑化済みなのでかけ直さない。
+    #    足着地は OBP にかかと・つま先がないので足首で代用。インパクトは肩の幅のルールを OBP の足着地から当てる
+    tol = cfg["evaluate"]["keyframe_tol_ms"]
+    kc = cfg["keyframes"]
+    diffs: dict[str, list[float]] = {"足着地 − 接地(fp_10)": [], "足着地 − 足着地(fp_100)": [],
+                                     "インパクト(自分の足着地から)− コンタクト": [], "インパクト(OBP の足着地から)− コンタクト": [],
+                                     "両手首の速さ最大 − コンタクト": []}
+    for pp in pps:
+        ev = pp.pitch.events
+        px = pp.xy_m / pp.scale_m * cfg["obp"]["px_per_scale"]
+        pose = obp.as_pose_data(pp.t, px)
+        kf = detect_keyframes(pose, "batting", cfg, smooth=False)
+        if kf.foot_plant is not None:
+            for name, key in (("足着地 − 接地(fp_10)", "foot_contact"), ("足着地 − 足着地(fp_100)", "foot_plant")):
+                if ev[key] is not None:
+                    diffs[name].append((pp.t[kf.foot_plant] - ev[key]) * 1000)
+        if ev["impact"] is None:
+            continue
+        if kf.impact is not None:
+            diffs["インパクト(自分の足着地から)− コンタクト"].append((pp.t[kf.impact] - ev["impact"]) * 1000)
+        fp = pp.index[fp_ev]
+        if fp is not None:
+            win_end = min(len(pp.t), fp + int(round(kc["release_search_sec"] * cfg["obp"]["out_hz"])) + 1)
+            imp = shoulder_turn(pp.xy, fp, win_end, int(round(kc["impact_max_search_sec"] * cfg["obp"]["out_hz"])),
+                                kc["impact_shoulder_ratio"])
+            if imp is not None:
+                diffs["インパクト(OBP の足着地から)− コンタクト"].append((pp.t[imp] - ev["impact"]) * 1000)
+        if kf.anchor is not None:
+            diffs["両手首の速さ最大 − コンタクト"].append((pp.t[kf.anchor] - ev["impact"]) * 1000)
+    print(f"アプリの検出ルールと OBP のイベントの差(ms、検出 − OBP。基準 ±{tol:.1f}ms = 30fps で ±2コマ):")
+    for k, d in diffs.items():
+        a = np.array(d)
+        if len(a) == 0:
+            print(f"  {k}: なし")
+            continue
+        print(f"  {k:36s} n={len(a)} 中央値 {np.median(a):+.1f}  10〜90% {np.percentile(a, 10):+.1f}〜"
+              f"{np.percentile(a, 90):+.1f}  ±{tol:.1f}ms 以内 {np.mean(np.abs(a) <= tol) * 100:.0f}%")
+    # 肩の幅のルールの割合を変えたとき(OBP の足着地から)
+    print("  肩の幅のルールの割合を変えたとき(OBP の足着地から、中央値 / ±66.7ms 以内):")
+    for ratio in (0.3, 0.4, 0.5, 0.6, 0.7):
+        d = []
+        for pp in pps:
+            fp, ev = pp.index[fp_ev], pp.pitch.events["impact"]
+            if fp is None or ev is None:
+                continue
+            win_end = min(len(pp.t), fp + int(round(kc["release_search_sec"] * cfg["obp"]["out_hz"])) + 1)
+            imp = shoulder_turn(pp.xy, fp, win_end, int(round(kc["impact_max_search_sec"] * cfg["obp"]["out_hz"])), ratio)
+            if imp is not None:
+                d.append((pp.t[imp] - ev) * 1000)
+        a = np.array(d)
+        print(f"    {ratio:.1f}: n={len(a)} 中央値 {np.median(a):+.1f}ms  ±{tol:.1f}ms 以内 {np.mean(np.abs(a) <= tol) * 100:.0f}%")
+
+    # 3. 真横 2D の指標と OBP の 3D 指標の相関(1スイングごと)
+    def poi(pp, key):
+        try:
+            return float(pp.pitch.poi[key])
+        except (KeyError, ValueError):
+            return np.nan
+
+    print("真横 2D の指標と OBP の 3D 指標の相関(1スイングごと):")
+    for a, b, note in [
+        ("front_knee_angle@impact", "lead_knee_launchpos_x", "OBP は足着地の膝の曲げ(時点が違う。曲げなので負の相関になる)"),
+        ("trunk_tilt@impact", "torso_swing_max_x", "OBP は 3D の体幹の角度の最大(定義が違うので目安)"),
+    ]:
+        x = np.array([pp.features[a] for pp in pps])
+        y = np.array([poi(pp, b) for pp in pps])
+        r, n = pearson(x, y)
+        print(f"  {a} × {b}: r={r:+.3f}(n={n})  {note}")
+
+    print("特徴量(選手平均)とバットスピード(選手平均)の相関:")
+    for k, c in sorted(correlations.items(), key=lambda kv: -abs(kv[1]["r"] or 0)):
+        label, unit, mode = BATTING_FEATURES[k]
+        if c["r"] is None:
+            print(f"  {k:32s} r=なし(OBP で測れない)  {label}{'・参考' if mode == 'reference' else ''}")
+            continue
+        mark = "" if abs(c["r"]) >= 0.2 else "(弱い)"
+        print(f"  {k:32s} r={c['r']:+.3f} 95%CI [{c['ci95'][0]:+.2f}, {c['ci95'][1]:+.2f}] n={c['n']}"
+              f"  {label}{'・参考' if mode == 'reference' else ''}{mark}")
+    for k in BATTING_FEATURES:
+        v = np.array([e["features"][k] for e in index if e["features"][k] is not None])
+        if len(v):
+            print(f"  選手平均の分布 {k}: 中央値 {np.median(v):.2f}、10〜90% {np.percentile(v, 10):.2f}〜{np.percentile(v, 90):.2f}")
+
+
+def plots_batting(cfg: dict, index: list[dict], by_user: dict, correlations: dict) -> None:
+    """確認用の図: 右打ち・左打ち(反転)の代表スイングの棒人間(足着地の 0.3秒前・足着地・インパクト)。"""
+    import matplotlib.pyplot as plt
+
+    from formlab.plots import BONES  # noqa: F401(日本語フォントの設定を読み込む)
+
+    out = PATHS["batting"][2]
+    out.mkdir(parents=True, exist_ok=True)
+    bones = [(11, 12), (11, 13), (13, 15), (12, 14), (14, 16), (11, 23), (12, 24), (23, 24),
+             (23, 25), (25, 27), (24, 26), (26, 28)]
+    fp_ev = foot_plant_event(cfg, "batting")
+    picks = []
+    for hand in ("R", "L"):
+        e = next(e for e in index if e["bats"] == hand)
+        pp = next(pp for pp in by_user[e["obp_user"]] if pp.pitch.session_swing == e["rep_swing"])
+        picks.append((e, pp))
+    fig, axes = plt.subplots(len(picks), 3, figsize=(12, 4.2 * len(picks)))
+    for row, (e, pp) in zip(axes, picks):
+        fp = pp.index[fp_ev]
+        for ax, (name, i) in zip(row, (("足着地の0.3秒前", max(0, fp - 36)), ("足着地", fp), ("インパクト", pp.index["impact"]))):
+            xy = pp.xy[i]
+            for a, b in bones:
+                color = "tab:red" if a in (12, 14, 24, 26) or b in (14, 16, 26, 28) else "tab:blue"
+                ax.plot(xy[[a, b], 0], xy[[a, b], 1], color=color, lw=2)
+            ax.set_aspect("equal")
+            ax.set_xlim(-2.5, 2.5)
+            ax.set_ylim(2.6, -2.2)
+            ax.axhline(0, color="0.85", lw=0.5)
+            ax.axvline(0, color="0.85", lw=0.5)
+            ax.set_title(f"{e['id']}({'左打ち・反転' if e['mirrored'] else '右打ち'}) {name} {pp.t[i] * 1000:.0f}ms", fontsize=9)
+    fig.suptitle("OBP 打撃の代表スイングの真横 2D(正規化後。赤 = 右 = 軸足側、投手方向 = 右)")
+    fig.tight_layout()
+    fig.savefig(out / "sticks.png", dpi=110)
+    plt.close(fig)
+    print(f"図: {out / 'sticks.png'}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", action="store_true", help="書き出さずに確認だけ表示する")
     ap.add_argument("--plots", action="store_true", help="確認用の図を prep/out/obp/ に描く")
+    ap.add_argument("--motion", choices=["pitching", "batting"], default="pitching")
     args = ap.parse_args()
     cfg = CONFIG
-    index, players, correlations, by_user = build(cfg)
+    _, out, _, prefix = PATHS[args.motion]
+    index, players, correlations, by_user = build(cfg, args.motion)
     if args.check:
-        check(cfg, index, correlations, by_user)
+        (check if args.motion == "pitching" else check_batting)(cfg, index, correlations, by_user)
     if args.plots:
-        plots(cfg, index, by_user, correlations)
+        (plots if args.motion == "pitching" else plots_batting)(cfg, index, by_user, correlations)
     if args.check:
         return
-    OUT.mkdir(parents=True, exist_ok=True)
-    for old in OUT.glob("p_*.json"):
+    out.mkdir(parents=True, exist_ok=True)
+    for old in out.glob(f"{prefix}_*.json"):
         old.unlink()  # 前回の選手 JSON を消してから書く(選手が減ったときに残らないように)
-    total = write_json(OUT / "index.json", index)
-    total += write_json(OUT / "correlations.json", correlations)
+    total = write_json(out / "index.json", index)
+    total += write_json(out / "correlations.json", correlations)
     for pid, data in players.items():
-        total += write_json(OUT / f"{pid}.json", data)
-    print(f"{OUT} に index.json・correlations.json・選手 {len(players)} 人分を書き出した(合計 {total / 1e6:.1f}MB)")
+        total += write_json(out / f"{pid}.json", data)
+    print(f"{out} に index.json・correlations.json・選手 {len(players)} 人分を書き出した(合計 {total / 1e6:.1f}MB)")
 
 
 if __name__ == "__main__":

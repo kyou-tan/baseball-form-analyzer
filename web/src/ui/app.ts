@@ -58,14 +58,14 @@ const TABS: Array<[ViewName, string]> = [
 export function mountApp(root: HTMLElement): void {
   root.innerHTML = `
     <header class="app-head">
-      <h1>野球フォーム解析 <small>投球(右投げ)・お手本と比較</small></h1>
+      <h1>野球フォーム解析 <small>投球(右投げ)・打撃(素振り、右打ち)をお手本と比較</small></h1>
       <nav class="tabs">${TABS.map(([v, l]) => `<button data-view="${v}">${l}</button>`).join('')}</nav>
     </header>
     <div id="saveWarn" class="warn" hidden></div>
     <main id="view"></main>
     <footer class="note attribution">
       お手本データ: <a href="https://github.com/drivelineresearch/openbiomechanics" target="_blank" rel="noopener">OpenBiomechanics Project</a>
-      (Driveline Baseball)を加工(真横から見た2Dへの投影・120Hz への間引き・平滑化)したもの。
+      (Driveline Baseball)の投球・打撃のデータを加工(真横から見た2Dへの投影・120Hz への間引き・平滑化)したもの。
       ライセンス <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a>
       (<a href="${import.meta.env.BASE_URL}references/LICENSE" target="_blank">LICENSE</a>・<a href="${import.meta.env.BASE_URL}references/README.md" target="_blank">出典と加工内容</a>)。
       非営利の利用に限ります。アプリのコードは MIT ライセンス。動画と解析結果はこの端末の中だけで処理し、外部には送信しません
@@ -107,7 +107,10 @@ export function mountApp(root: HTMLElement): void {
         stage.video.removeAttribute('src')
         stage.video.load()
       }
+      // 選んだ動作の種類は残す(動画を選び直しても、打撃なら打撃のまま)
+      const motion = s.motion
       Object.assign(s, newSession())
+      s.motion = motion
     },
     async loadVideo(file) {
       const s = ctx.session

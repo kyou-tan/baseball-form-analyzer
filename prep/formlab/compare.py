@@ -12,8 +12,10 @@
      差なしでない指標のうち上位3つを「まず見るべき点」にする
   6. 自分の球ごとのばらつきが幅の 0.5 倍を超える指標は「再現性の課題」として先に示す
 
+動作の種類(投球・打撃)は motion(formlab/motions.py)で渡す。省くと投球。打撃のキーフレームは足着地・インパクト。
+
 お手本の平均骨格(骨格アニメーション用):
-  5名の動きを、キーフレーム(足上げ最高点・足着地・リリース)の時刻を5名の平均の時刻にそろえるように
+  5名の動きを、キーフレーム(投球は足上げ最高点・足着地・リリース)の時刻を5名の平均の時刻にそろえるように
   区間ごとに伸び縮みさせて(時間正規化)、共通の時間軸(足着地 = 0 秒、120Hz)の上で点ごとに平均する。
 
 自分の1球の時間合わせ(align_rep):
@@ -35,11 +37,12 @@ import numpy as np
 from .angles import angle_series
 from .dtw import piecewise_time, segment_dtw
 from .features import PITCHING_FEATURES
+from .motions import MotionSpec, get_motion
 from .normalize import hip_mid
 from .pose_io import N_POINTS
 from .obp import POINT_NAMES
 
-KEY_EVENTS = ("peak_knee_height", "foot_plant", "ball_release")
+KEY_EVENTS = ("peak_knee_height", "foot_plant", "ball_release")  # 投球(既定)
 NAME_TO_INDEX = {v: k for k, v in POINT_NAMES.items()}
 
 
@@ -122,11 +125,11 @@ class FeatureComparison:
 
 
 def compare_features(rep_features: list[dict[str, float]], ref: dict[str, RefStat], correlations: dict,
-                     cfg: dict) -> list[FeatureComparison]:
+                     cfg: dict, motion: str | MotionSpec = "pitching") -> list[FeatureComparison]:
     """球ごとの特徴量とお手本を比べ、優先順位の高い順に並べる(同点は特徴量の定義の順)。"""
     cc = cfg["compare"]
     out = []
-    for order, (k, (label, unit, mode)) in enumerate(PITCHING_FEATURES.items()):
+    for order, (k, (label, unit, mode)) in enumerate(get_motion(motion).features.items()):
         vals = [f.get(k, math.nan) for f in rep_features]
         own_mean, own_sd, n = _nan_stats(vals, ddof=1)
         rs = ref[k]
@@ -162,17 +165,18 @@ class PlayerMotion:
     t: np.ndarray  # (n,) 秒(記録の先頭から)
     xy: np.ndarray  # (n, 33, 2) 正規化(両腰の中点が原点、3D の体幹長で割る。投球方向 +x、y は下が正)
     events: dict[str, float | None]  # 秒
+    key_events: tuple[str, ...] = KEY_EVENTS  # 時間合わせに使うキーフレーム(打撃は足着地・インパクト)
 
     def key_times(self) -> list[float] | None:
-        """足上げ最高点・足着地・リリースの時刻。どれかがない、または順番が逆なら None。"""
-        ts = [self.events.get(k) for k in KEY_EVENTS]
-        if any(v is None for v in ts) or not ts[0] < ts[1] < ts[2]:
+        """キーフレーム(投球は足上げ最高点・足着地・リリース)の時刻。どれかがない、または順番が逆なら None。"""
+        ts = [self.events.get(k) for k in self.key_events]
+        if any(v is None for v in ts) or not all(a < b for a, b in zip(ts, ts[1:])):
             return None
         return [float(v) for v in ts]
 
 
-def load_player(path: str | Path) -> PlayerMotion:
-    """選手 JSON(web/public/references/pitching/p_XXXX.json)を読み、正規化する。"""
+def load_player(path: str | Path, motion: str | MotionSpec = "pitching") -> PlayerMotion:
+    """選手 JSON(web/public/references/<動作>/<id>.json)を読み、正規化する。"""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     frames = data["frames"]
     n = len(frames)
@@ -185,7 +189,7 @@ def load_player(path: str | Path) -> PlayerMotion:
     scale = float(data["trunk_length_m"])
     norm = (xy - hip_mid(xy)[:, None, :]) / scale
     events = {k: (None if v is None else v / 1000) for k, v in data["events_ms"].items()}
-    return PlayerMotion(data["id"], t, norm, events)
+    return PlayerMotion(data["id"], t, norm, events, get_motion(motion).key_events)
 
 
 @dataclass
@@ -193,28 +197,34 @@ class MeanMotion:
     """共通の時間軸(足着地 = 0 秒)の上のお手本の平均。"""
 
     t: np.ndarray  # (g,) 秒
-    knots: list[float]  # 足上げ最高点・足着地・リリースの時刻(共通の時間軸)
+    knots: list[float]  # キーフレーム(key_events の順)の時刻(共通の時間軸)
     xy: np.ndarray  # (g, 33, 2) 上位 n_mean 名の平均骨格
     count: np.ndarray  # (g,) 平均に入った人数(各コマ)
     curves: dict[str, np.ndarray]  # 角度の系列(上位 n_mean 名の角度の平均。DTW の相手)
     band_mean: dict[str, np.ndarray]  # 角度の系列の平均(上位 n_width 名)
     band_sd: dict[str, np.ndarray]  # 角度の系列の標準偏差(上位 n_width 名。グラフの幅)
     ids: list[str]
+    key_events: tuple[str, ...] = KEY_EVENTS
 
 
 def common_knots(players: list[PlayerMotion]) -> list[float]:
     """キーフレームの時刻(足着地からの差)の選手平均。共通の時間軸のキーフレームになる。"""
-    rel = np.array([[t - p.key_times()[1] for t in p.key_times()] for p in players if p.key_times()])
+    rel = np.array([[t - p.key_times()[p.key_events.index("foot_plant")] for t in p.key_times()]
+                    for p in players if p.key_times()])
     if len(rel) == 0:
         raise ValueError("キーフレームのそろった選手がいません")
     return [float(v) for v in rel.mean(axis=0)]
+
+
+TIME_EPS = 1e-9  # 時間の比較の余裕(秒)
 
 
 def resample_to_common(p: PlayerMotion, knots: list[float], grid: np.ndarray) -> np.ndarray:
     """選手の動きを共通の時間軸 grid に写す((g, 33, 2)、範囲の外は NaN)。"""
     tc = piecewise_time(p.t, p.key_times(), knots)
     out = np.full((len(grid), N_POINTS, 2), np.nan)
-    inside = (grid >= tc[0]) & (grid <= tc[-1])
+    # 端の一致は浮動小数の誤差で揺れる(numpy の arange と TS の作り方の違いなど)ので、1e-9 秒の余裕をとる
+    inside = (grid >= tc[0] - TIME_EPS) & (grid <= tc[-1] + TIME_EPS)
     for j in range(N_POINTS):
         for d in range(2):
             v = p.xy[:, j, d]
@@ -223,18 +233,20 @@ def resample_to_common(p: PlayerMotion, knots: list[float], grid: np.ndarray) ->
     return out
 
 
-def mean_motion(players_width: list[PlayerMotion], n_mean: int, cfg: dict) -> MeanMotion:
+def mean_motion(players_width: list[PlayerMotion], n_mean: int, cfg: dict, motion: str | MotionSpec = "pitching") -> MeanMotion:
     """players_width(体格の近い順、n_width 名)から、平均骨格と角度の幅を作る。
 
-    共通の時間軸のキーフレームは上位 n_mean 名の平均。範囲は足上げ最高点の before_peak_sec 前から
-    リリースの after_release_sec 後まで。
+    共通の時間軸のキーフレームは上位 n_mean 名の平均。範囲は最初のキーフレームの timeline.before_sec 前から
+    最後のキーフレームの timeline.after_sec 後まで。
     """
     cc = cfg["compare"]
+    spec = get_motion(motion)
+    tl = cc["timeline"][spec.name]
     usable = [p for p in players_width if p.key_times()]
     top = usable[:n_mean]
     knots = common_knots(top)
     dt = cc["grid_dt"]
-    grid = np.arange(knots[0] - cc["before_peak_sec"], knots[-1] + cc["after_release_sec"] + dt / 2, dt)
+    grid = np.arange(knots[0] - tl["before_sec"], knots[-1] + tl["after_sec"] + dt / 2, dt)
     each = np.stack([resample_to_common(p, knots, grid) for p in usable])  # (人, g, 33, 2)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
@@ -244,7 +256,7 @@ def mean_motion(players_width: list[PlayerMotion], n_mean: int, cfg: dict) -> Me
         curves = {k: np.nanmean([s[k] for s in series[:n_mean]], axis=0) for k in series[0]}
         band_mean = {k: np.nanmean([s[k] for s in series], axis=0) for k in series[0]}
         band_sd = {k: np.nanstd([s[k] for s in series], axis=0, ddof=1) for k in series[0]}
-    return MeanMotion(grid, knots, xy, count, curves, band_mean, band_sd, [p.id for p in usable])
+    return MeanMotion(grid, knots, xy, count, curves, band_mean, band_sd, [p.id for p in usable], spec.key_events)
 
 
 # ---------------------------------------------------------------------------
@@ -268,11 +280,11 @@ def align_rep(t: np.ndarray, xy: np.ndarray, own_index: dict[str, int | None], m
               cfg: dict) -> Alignment:
     """自分の1球(t: 実時間 秒、xy: 正規化済み、own_index: キーフレーム名 → 添字)を共通の時間軸に合わせる。"""
     cc = cfg["compare"]
-    names = [k for k in KEY_EVENTS if own_index.get(k) is not None]
+    names = [k for k in mean.key_events if own_index.get(k) is not None]
     if "foot_plant" not in names or len(names) < 2:
         raise ValueError("時間合わせには足着地ともう1つのキーフレームが必要です")
     ko = [own_index[k] for k in names]
-    kr_t = [mean.knots[KEY_EVENTS.index(k)] for k in names]
+    kr_t = [mean.knots[mean.key_events.index(k)] for k in names]
     t_kf = piecewise_time(t, [float(t[i]) for i in ko], kr_t)
     kr = [int(round((v - mean.t[0]) / cc["grid_dt"])) for v in kr_t]
     own_s = angle_series(xy)
@@ -287,12 +299,13 @@ def align_rep(t: np.ndarray, xy: np.ndarray, own_index: dict[str, int | None], m
     return Alignment(t_kf, t_dtw, ko, kr, cc["align"])
 
 
-def phase_differences(t_common: np.ndarray, xy: np.ndarray, mean: MeanMotion, cfg: dict) -> dict[str, dict[str, float]]:
-    """区間ごと(足上げ最高点→足着地、足着地→リリース)の角度の差(自分 − お手本の平均、時間合わせ後の平均)。"""
+def phase_differences(t_common: np.ndarray, xy: np.ndarray, mean: MeanMotion, cfg: dict,
+                      motion: str | MotionSpec = "pitching") -> dict[str, dict[str, float]]:
+    """区間ごと(投球は足上げ最高点→足着地、足着地→リリース)の角度の差(自分 − お手本の平均、時間合わせ後の平均)。"""
     own_s = angle_series(xy)
     out = {}
-    phases = {"踏み出し(足上げ最高点→足着地)": (mean.knots[0], mean.knots[1]),
-              "加速(足着地→リリース)": (mean.knots[1], mean.knots[2])}
+    ke = mean.key_events
+    phases = {name: (mean.knots[ke.index(a)], mean.knots[ke.index(b)]) for name, a, b in get_motion(motion).phases}
     for name, (t0, t1) in phases.items():
         sel = (t_common >= t0) & (t_common <= t1)
         res = {}

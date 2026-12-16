@@ -1,9 +1,10 @@
-// ホーム画面。設計書「画面設計」: 新規比較、過去の解析一覧、球速の推移、身長・体重の設定。
+// ホーム画面。設計書「画面設計」: 新規比較、過去の解析一覧、球速(打撃はスイング速度)の推移、身長・体重の設定。
 // 加えて、オフラインで使う準備(姿勢推定モデルの保存)の状態を出す。
 
 import { appCached, downloadModels, modelsCached, offlineSupported } from '../pwa/offline'
 import { deleteAnalysis, listAnalyses, type AnalysisHead } from '../storage/db'
-import { shotAt, speedTrend } from '../storage/history'
+import { BATTING, getMotion, PITCHING } from '../analysis/features'
+import { motionOf, shotAt, speedTrend } from '../storage/history'
 import type { AppCtx, View } from './app'
 import { $, esc, fitCanvas, fmt } from './common'
 import { validateProfile } from './profile'
@@ -92,8 +93,12 @@ export function mountHome(root: HTMLElement, ctx: AppCtx): View {
       <p id="listMsg" class="note err"></p>
     </section>
 
-    <section id="trend" hidden>
-      <h2>球速の推移(km/h)</h2>
+    <section id="trend_pitching" hidden>
+      <h2>${PITCHING.ownSpeedLabel}の推移(${PITCHING.label}、km/h)</h2>
+      <div><canvas></canvas></div>
+    </section>
+    <section id="trend_batting" hidden>
+      <h2>${BATTING.ownSpeedLabel}の推移(${BATTING.label}、km/h)</h2>
       <div><canvas></canvas></div>
     </section>
 
@@ -130,8 +135,8 @@ export function mountHome(root: HTMLElement, ctx: AppCtx): View {
     if (left) return
     renderTrend(heads)
     if (!heads.length) return void ($(root, '#list').textContent = 'まだありません。解析すると、ここに残ります。')
-    $(root, '#list').innerHTML = `<div class="scroll"><table class="kv list"><tr><th>撮影日時</th><th></th><th>動画</th><th>球</th><th>球速km/h</th><th>メモ</th></tr>
-      ${heads.map((h) => `<tr><td>${esc(dateText(shotAt(h)))}${h.recordedAt ? '' : '<br><span class="note">書き出した日時</span>'}</td><td class="actions"><button data-open="${h.id}">開く</button> <button data-delete="${h.id}">削除</button></td><td>${esc(h.videoFileName)}</td>
+    $(root, '#list').innerHTML = `<div class="scroll"><table class="kv list"><tr><th>撮影日時</th><th></th><th>動画</th><th>動作</th><th>回数</th><th>速さkm/h</th><th>メモ</th></tr>
+      ${heads.map((h) => `<tr><td>${esc(dateText(shotAt(h)))}${h.recordedAt ? '' : '<br><span class="note">書き出した日時</span>'}</td><td class="actions"><button data-open="${h.id}">開く</button> <button data-delete="${h.id}">削除</button></td><td>${esc(h.videoFileName)}</td><td>${esc(getMotion(motionOf(h)).label)}</td>
         <td>${h.repCount}${h.pending ? `<span class="tag warn">途中(残り ${h.pending})</span>` : ''}</td>
         <td>${h.speedKmh === null ? '' : fmt(h.speedKmh, 1)}</td><td>${esc(h.memo)}</td></tr>`).join('')}</table></div>`
     for (const b of root.querySelectorAll<HTMLButtonElement>('[data-open]')) {
@@ -170,10 +175,12 @@ export function mountHome(root: HTMLElement, ctx: AppCtx): View {
   }
 
   function renderTrend(heads: AnalysisHead[]) {
-    const points = speedTrend(heads)
-    const section = $(root, '#trend')
-    section.hidden = !points.length
-    if (points.length) drawTrend(section.querySelector('canvas')!, points)
+    for (const m of [PITCHING, BATTING]) {
+      const points = speedTrend(heads, m.motion)
+      const section = $(root, `#trend_${m.motion}`)
+      section.hidden = !points.length
+      if (points.length) drawTrend(section.querySelector('canvas')!, points)
+    }
   }
 
   // ---- オフライン ----

@@ -48,6 +48,7 @@ class Analysis:
     smooth: np.ndarray  # + 平滑化(正規化済み)
     series_raw: dict
     series_smooth: dict
+    smooth_px: np.ndarray | None = None  # 平滑化したピクセル座標(正規化の前。頭の移動量の計算用)
 
 
 def analyze(
@@ -91,7 +92,8 @@ def analyze(
             direction = facing_direction(smooth_px, before[0], before[-1])
     raw = normalize(raw_px, scale, direction)
     smooth = normalize(smooth_px, scale, direction)
-    return Analysis(pose, sl, t, frame, scale, win, direction, raw, smooth, angle_series(raw), angle_series(smooth))
+    return Analysis(pose, sl, t, frame, scale, win, direction, raw, smooth, angle_series(raw), angle_series(smooth),
+                    smooth_px)
 
 
 def summary(a: Analysis, vis_min: float) -> dict:

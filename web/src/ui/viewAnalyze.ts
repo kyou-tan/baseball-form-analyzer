@@ -1,11 +1,12 @@
 // 画面2: 解析・確認。設計書「画面設計」F5〜F7。
 //   - 2段解析をブラウザ内で進める(1段目: 動画全体を間引いて lite → 1球ずつに分割、2段目: 各球を全コマ heavy)
-//   - 分割した球の一覧、各球のキーフレーム(足上げ最高点・足着地・リリース)の確認と、コマ送りでの修正
+//   - 分割した球の一覧、各球のキーフレーム(投球: 足上げ最高点・足着地・リリース、打撃: 足着地・インパクト)の確認と、
+//     コマ送りでの修正
 //   - 揺れの判定(参考値)と、球の除外・範囲の追加
 
 import { CONFIG } from '../analysis/config'
 import { parsePose } from '../analysis/poseData'
-import { KEY_EVENTS, type KeyEvent } from '../analysis/rep'
+import { keyEvents, type KeyEvent } from '../analysis/rep'
 import { segmentPose, stage1FrameStep, stage2Range } from '../analysis/segment'
 import { stage1Model, stage2Model } from '../pose/pipeline'
 import type { PoseExport } from '../pose/poseExport'
@@ -18,7 +19,9 @@ import type { AppCtx, View } from './app'
 import { $, esc, fmt, saveJson } from './common'
 import { makeRep, reanalyze, repStatus, saveRep, saveStage1, toAnalysisFile, usableReps, type RepState } from './session'
 
-const KF_LABEL: Record<KeyEvent, string> = { peak_knee_height: '足上げ最高点', foot_plant: '足着地', ball_release: 'リリース' }
+const KF_LABEL: Record<KeyEvent, string> = { peak_knee_height: '足上げ最高点', foot_plant: '足着地', ball_release: 'リリース', impact: 'インパクト' }
+/** 自動検出の結果(Keyframes)の項目名 */
+const DETECTED_KEY = { peak_knee_height: 'peakKnee', foot_plant: 'footPlant', ball_release: 'release', impact: 'impact' } as const
 
 /** 書き出し形式の i コマ目の点を、描画用の詰めた配列にする */
 function landmarksAt(data: PoseExport | null, frame: number): Float32Array | null {
@@ -35,6 +38,13 @@ function landmarksAt(data: PoseExport | null, frame: number): Float32Array | nul
 export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
   const s = ctx.session
   const hasVideo = !!(s.file && s.info)
+  const batting = s.motion.motion === 'batting'
+  const U = s.motion.repUnit // 1回分の数え方(球 / スイング)
+  const KEY_EVENTS = keyEvents(s.motion.motion)
+  /** 足着地から最後のキーフレーム(リリース・インパクト)までの時間の特徴量 */
+  const lastKf = KEY_EVENTS[KEY_EVENTS.length - 1]
+  const timeKey = batting ? 'foot_plant_to_impact_ms' : 'foot_plant_to_release_ms'
+  const shakeFrom = batting ? '足着地' : '足上げ最高点'
   root.innerHTML = `
     <section>
       <h2>解析の進み具合</h2>
@@ -47,8 +57,8 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
     </section>
 
     <section>
-      <h2>球の一覧</h2>
-      <p class="note">行を選ぶと、下で動画とキーフレームを確かめられます。揺れが大きい球(参考値)と除外した球は、平均・比較に入れません。</p>
+      <h2>${s.motion.label}: ${U}の一覧</h2>
+      <p class="note">行を選ぶと、下で動画とキーフレームを確かめられます。揺れが大きい${U}(参考値)と除外した${U}は、平均・比較に入れません。</p>
       <div id="reps" class="scroll"></div>
       <div class="row">
         <button id="toCompare" class="primary">比較へ</button>
@@ -74,12 +84,12 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
         <button id="resetKf">自動検出に戻す</button>
       </div>
       <div id="kfInfo" class="note"></div>
-      <p id="busyNote" class="note" hidden>解析中は、球の選択・コマ送り・キーフレームの修正はできません(推定と同じ動画を使うため)。終わってから操作してください。</p>
+      <p id="busyNote" class="note" hidden>解析中は、${U}の選択・コマ送り・キーフレームの修正はできません(推定と同じ動画を使うため)。終わってから操作してください。</p>
     </section>
 
     <details>
-      <summary>球を足す(自動の分割で見落とした球)</summary>
-      <p class="note">コマ番号の範囲を「1400-1700」のように入れる。足上げの前の静止から、投げ終わりまでを含める。</p>
+      <summary>${U}を足す(自動の分割で見落とした${U})</summary>
+      <p class="note">コマ番号の範囲を「1400-1700」のように入れる。${batting ? '構えの静止から、振り終わりまで' : '足上げの前の静止から、投げ終わりまで'}を含める。</p>
       <div class="row"><input id="addRange" size="16"><button id="addRep" ${hasVideo ? '' : 'disabled'}>この範囲を解析して足す</button></div>
     </details>
   `
@@ -115,7 +125,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
   const renderResume = () => {
     const n = remainingRanges(s.plan, s.reps).length
     $(root, '#resume').hidden = running() || n === 0
-    $(root, '#resume span').textContent = `途中で止まった解析があります(残り ${n} 球)。` + (hasVideo ? '' : '同じ動画を選ぶと続きから解析できます。')
+    $(root, '#resume span').textContent = `途中で止まった解析があります(残り ${n} ${batting ? '回' : '球'})。` + (hasVideo ? '' : '同じ動画を選ぶと続きから解析できます。')
   }
   const progress = (done: number, total: number, label: string, elapsedMs: number) => {
     if (left) return
@@ -141,17 +151,17 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
       return `<tr class="${selected === r ? 'sel' : ''} ${st ? 'muted' : ''}" data-no="${r.no}">
         <td>${r.no}</td><td>#${r.range[0]}〜#${r.range[1]}${r.source === 'manual' ? '<span class="tag">手で追加</span>' : ''}</td>
         ${KEY_EVENTS.map((k) => `<td>${kf(k)}</td>`).join('')}
-        <td>${a ? fmt(a.features['foot_plant_to_release_ms'], 0) : '—'}</td>
+        <td>${a ? fmt(a.features[timeKey], 0) : '—'}</td>
         <td>${shake}</td>
         <td><label><input type="checkbox" data-exclude="${r.no}" ${r.excluded ? 'checked' : ''}> 除外</label></td>
         <td>${st ? esc(st) : '使う'}</td>
         <td class="note">${esc(notes.join('、'))}${r.elapsedMs !== null ? ` 解析 ${fmt(r.elapsedMs / 1000, 0)}秒` : ''}</td></tr>`
     })
     $(root, '#reps').innerHTML = s.reps.length
-      ? `<table class="kv list"><tr><th>球</th><th>範囲</th>${KEY_EVENTS.map((k) => `<th>${KF_LABEL[k]}</th>`).join('')}<th>着地→リリース(ms)</th>
-         <th title="足上げ最高点の${CONFIG.shake.windowSec}秒前〜足上げで、軸足が動いた量(スケール比)。${CONFIG.shake.maxMove} を超えると参考値">揺れ</th><th></th><th>状態</th><th>メモ</th></tr>${rows.join('')}</table>
-         <p class="note">比較に使う球: ${usable} / ${s.reps.length}</p>`
-      : '<p class="note">まだ球がありません</p>'
+      ? `<table class="kv list"><tr><th>${U}</th><th>範囲</th>${KEY_EVENTS.map((k) => `<th>${KF_LABEL[k]}</th>`).join('')}<th>着地→${KF_LABEL[lastKf]}(ms)</th>
+         <th title="${shakeFrom}の${CONFIG.shake.windowSec}秒前〜${shakeFrom}で、軸足が動いた量(スケール比)。${CONFIG.shake.maxMove} を超えると参考値">揺れ</th><th></th><th>状態</th><th>メモ</th></tr>${rows.join('')}</table>
+         <p class="note">比較に使う${U}: ${usable} / ${s.reps.length}</p>`
+      : `<p class="note">まだ${U}がありません</p>`
     for (const tr of root.querySelectorAll<HTMLTableRowElement>('#reps tr[data-no]')) {
       tr.addEventListener('click', (e) => {
         if ((e.target as HTMLElement).closest('input,a,label')) return
@@ -180,7 +190,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
     if (running()) return
     selected = rep
     $(root, '#editor').hidden = false
-    $(root, '#editorTitle').textContent = `${rep.no}球目のキーフレーム(#${rep.range[0]}〜#${rep.range[1]})`
+    $(root, '#editorTitle').textContent = `${rep.no}${U}目のキーフレーム(#${rep.range[0]}〜#${rep.range[1]})`
     const seek = $<HTMLInputElement>(root, '#seek')
     seek.min = String(rep.range[0])
     seek.max = String(rep.range[1])
@@ -215,7 +225,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
     $(root, '#frameInfo').textContent = lines.join('  /  ')
     if (a) {
       $(root, '#kfInfo').innerHTML = KEY_EVENTS.map((k) => {
-        const auto = a.detected[k === 'peak_knee_height' ? 'peakKnee' : k === 'foot_plant' ? 'footPlant' : 'release']
+        const auto = a.detected[DETECTED_KEY[k]]
         return `${KF_LABEL[k]}: <a href="#" data-goto="${a.frames[k]}">#${a.frames[k] ?? '—'}</a>${a.manual[k] ? `(自動 #${auto ?? '—'} から手で修正)` : ''}`
       }).join('  ')
       for (const el of root.querySelectorAll<HTMLAnchorElement>('#kfInfo a[data-goto]')) {
@@ -276,7 +286,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
       onProgress: (p) => progress(p.done, p.total, label, p.elapsedMs),
     })
     const no = Math.max(0, ...s.reps.map((r) => r.no)) + 1
-    const rep = makeRep(no, data, source, performance.now() - t0)
+    const rep = makeRep(s.motion.motion, no, data, source, performance.now() - t0)
     s.reps.push(rep)
     s.reps.sort((a, b) => a.range[0] - b.range[0])
     saveRep(s, rep)
@@ -301,9 +311,9 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
     const pose1 = parsePose(data)
     const { segments } = segmentPose(pose1)
     const accepted = segments.filter((x) => x.accepted)
-    log(`1段目: ${fmt(stage1Ms / 1000, 0)} 秒。${accepted.length} 球を見つけました` +
+    log(`1段目: ${fmt(stage1Ms / 1000, 0)} 秒。${accepted.length} ${batting ? '回' : '球'}を見つけました` +
       (segments.length > accepted.length ? `(外した候補 ${segments.length - accepted.length}: ${segments.filter((x) => !x.accepted).map((x) => `#${x.startFrame}〜 ${x.reason}`).join('、')})` : ''), true)
-    if (!accepted.length) throw new Error('球が見つかりませんでした。撮り方(真横・全身・投げる前に止まる)を確かめてください')
+    if (!accepted.length) throw new Error(batting ? 'スイングが見つかりませんでした。撮り方(真横・全身・構えで止まる)を確かめてください' : '球が見つかりませんでした。撮り方(真横・全身・投げる前に止まる)を確かめてください')
     s.stage1 = data
     s.stage1Ms = stage1Ms
     s.segments = segments
@@ -330,12 +340,12 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
       const total = s.plan.length
       log(`2段目のモデル(${stage2Model()})を準備中…(初回は約 31MB のダウンロード)`)
       await ctx.runner.ensure(stage2Model())
-      log(`2段目: 各球を全コマ ${stage2Model()} で推定(推論 ${ctx.runner.ready?.delegate})`, true)
+      log(`2段目: 各${U}を全コマ ${stage2Model()} で推定(推論 ${ctx.runner.ready?.delegate})`, true)
       for (const [k, range] of todo.entries()) {
         const no = total - todo.length + k + 1
-        const name = `${no}/${total} 球目 #${range[0]}〜#${range[1]}`
+        const name = `${no}/${total} ${U}目 #${range[0]}〜#${range[1]}`
         log(`  ${name} を推定中…`)
-        const rep = await runRep(range, 'auto', `2段目 ${no}/${total} 球目`, signal)
+        const rep = await runRep(range, 'auto', `2段目 ${no}/${total} ${U}目`, signal)
         log(`  ${name}: ${fmt(rep.elapsedMs! / 1000, 0)} 秒${rep.error ? `(解析できない: ${rep.error})` : ''}`, true)
       }
       log(`完了: ${fmt((performance.now() - t0) / 1000, 0)} 秒`)
@@ -360,7 +370,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
   rerun.addEventListener('click', () => {
     if (s.reps.length && !rerun.dataset.confirm) {
       rerun.dataset.confirm = '1'
-      rerun.textContent = '本当にやり直す(この解析の球と手修正が消えます)'
+      rerun.textContent = `本当にやり直す(この解析の${U}と手修正が消えます)`
       rerun.classList.add('err')
       return
     }
@@ -408,7 +418,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
 
   renderReps()
   if (s.reps.length || s.plan.length) {
-    log(`${s.reps.length} 球(${s.stage1Ms !== null ? '解析済み' : '保存・読み込みした結果'})`)
+    log(`${s.reps.length} ${batting ? '回' : '球'}(${s.stage1Ms !== null ? '解析済み' : '保存・読み込みした結果'})`)
     if (s.reps.length) select(s.reps[0])
   } else if (hasVideo) void runAll()
   else log('動画がありません。「1. 動画登録」で動画を選んでください')

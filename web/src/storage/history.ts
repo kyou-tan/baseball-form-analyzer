@@ -1,6 +1,10 @@
 // 保存した解析の一覧まわりの計算(画面や IndexedDB に依存しない部分)。
 
+import type { MotionKind } from '../analysis/keyframes'
 import type { AnalysisHead } from './db'
+
+/** 動作の種類(ステップ7までに保存した解析には motion がないので投球とみなす) */
+export const motionOf = (h: AnalysisHead): MotionKind => h.motion ?? 'pitching'
 
 /** 一覧と推移に使う日時。撮影日時が分からない(動画をまだ選んでいない読み込み)ときは作成日時 */
 export const shotAt = (h: AnalysisHead): string => h.recordedAt ?? h.createdAt
@@ -21,10 +25,10 @@ export function findImported(heads: readonly AnalysisHead[], fileName: string, c
   return heads.find((h) => h.videoFileName === fileName && h.createdAt === createdAt) ?? null
 }
 
-/** 球速を入力した解析を、撮った日時の古い順に並べる */
-export function speedTrend(heads: readonly AnalysisHead[]): Array<{ date: string; speedKmh: number }> {
+/** その動作で速さ(球速・スイング速度)を入力した解析を、撮った日時の古い順に並べる */
+export function speedTrend(heads: readonly AnalysisHead[], motion: MotionKind = 'pitching'): Array<{ date: string; speedKmh: number }> {
   return heads
-    .filter((h) => h.speedKmh !== null)
+    .filter((h) => h.speedKmh !== null && motionOf(h) === motion)
     .map((h) => ({ date: shotAt(h), speedKmh: h.speedKmh! }))
     .sort((a, b) => a.date.localeCompare(b.date))
 }

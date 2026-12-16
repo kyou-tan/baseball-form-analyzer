@@ -1,0 +1,1 @@
+{"stride_length@foot_plant":{"r":0.03,"n":97,"ci95":[-0.17,0.228]},"front_knee_angle@impact":{"r":0.154,"n":98,"ci95":[-0.045,0.342]},"trunk_tilt@impact":{"r":0.103,"n":98,"ci95":[-0.098,0.295]},"head_move":{"r":null,"n":0,"ci95":[null,null]},"foot_plant_to_impact_ms":{"r":-0.339,"n":97,"ci95":[-0.504,-0.149]}}

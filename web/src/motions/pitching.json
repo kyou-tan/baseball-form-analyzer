@@ -1,6 +1,11 @@
 {
   "motion": "pitching",
   "label": "投球",
+  "speedLabel": "球速",
+  "ownSpeedLabel": "球速",
+  "sideLabel": "投げ",
+  "repUnit": "球",
+  "directionLabel": "投球方向",
   "keyframes": [
     { "id": "peak_knee_height", "label": "足上げ最高点" },
     { "id": "foot_plant", "label": "足着地" },

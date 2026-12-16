@@ -2,6 +2,8 @@
 
 import { CONFIG } from '../analysis/config'
 import { rankByBody } from '../analysis/compare'
+import { getMotion } from '../analysis/features'
+import type { MotionKind } from '../analysis/keyframes'
 import { loadReferenceSet } from '../analysis/references'
 import type { PoseExport } from '../pose/poseExport'
 import { parseAnalysisFile } from '../storage/analysisFile'
@@ -18,8 +20,8 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
   root.innerHTML = `
     <section>
       <h2>動作の種類</h2>
-      <label><input type="radio" name="motion" value="pitching" checked> 投球(右投げ)</label>
-      <label class="disabled"><input type="radio" name="motion" value="batting" disabled> 打撃(素振り)— ステップ8で対応</label>
+      <label><input type="radio" name="motion" value="pitching"> 投球(右投げ)</label>
+      <label><input type="radio" name="motion" value="batting"> 打撃(素振り、右打ち)</label>
     </section>
 
     <section>
@@ -29,13 +31,7 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
 
     <section>
       <h2>自分の動画</h2>
-      <details class="guide"><summary>撮り方</summary>
-        <ul>
-          <li>三塁側(投げ腕・胸の側)の<strong>真横</strong>から、全身が画面に入るように撮る</li>
-          <li>三脚で固定する(手持ちなら、ズームせず、なるべく動かさない。揺れが大きい球は「参考値」になる)</li>
-          <li>スロービデオ(120fps)で撮る。1本に何球入っていてもよい(投げる前に 0.5 秒ほど止まる)</li>
-        </ul>
-      </details>
+      <details class="guide"><summary>撮り方</summary><ul id="guide"></ul></details>
       <div class="row">
         <input type="file" id="file" accept="video/*">
         <span id="devLoader" hidden>開発用フォルダから: <input id="devName" value="889.mp4" size="10"> <button id="devLoad">読み込む</button></span>
@@ -45,7 +41,7 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
       <p id="needProfile" class="err" ${p ? 'hidden' : ''}>解析には身長・体重が必要です。「ホーム」で登録してください。</p>
       <div class="row">
         <button id="start" class="primary" disabled>解析を始める</button>
-        <span class="note">動画全体を軽いモデルで走査して1球ずつに分け、各球を精度の高いモデルで解析します(1球あたり数十秒)</span>
+        <span id="startNote" class="note"></span>
       </div>
     </section>
 
@@ -66,11 +62,48 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
     $<HTMLButtonElement>(root, '#start').disabled = !(s.file && ctx.profile)
   }
 
+  // ---- 動作の種類 ----
+  const GUIDE: Record<MotionKind, string[]> = {
+    pitching: [
+      '三塁側(投げ腕・胸の側)の<strong>真横</strong>から、全身が画面に入るように撮る',
+      '三脚で固定する(手持ちなら、ズームせず、なるべく動かさない。揺れが大きい球は「参考値」になる)',
+      'スロービデオ(120fps)で撮る。1本に何球入っていてもよい(投げる前に 0.5 秒ほど止まる)',
+    ],
+    batting: [
+      '打者の<strong>胸の側</strong>(右打ちなら一塁側)の<strong>真横</strong>から、全身とバットの振り終わりまでが画面に入るように撮る',
+      '三脚で固定する(手持ちなら、ズームせず、なるべく動かさない。揺れが大きいスイングは「参考値」になる)',
+      'スロービデオ(120fps)で撮る。1本に何スイング入っていてもよい(構えで 0.5 秒ほど止まってから振る)',
+      'お手本(OBP)はマシンの球(約 105km/h)を打ったときの動き。素振りとは条件が違うので、差は目安として見る',
+    ],
+  }
+  const showMotion = () => {
+    for (const r of root.querySelectorAll<HTMLInputElement>('input[name=motion]')) r.checked = r.value === s.motion.motion
+    $(root, '#guide').innerHTML = GUIDE[s.motion.motion].map((x) => `<li>${x}</li>`).join('')
+    const u = s.motion.repUnit
+    $(root, '#startNote').textContent = `動画全体を軽いモデルで走査して1${u === '球' ? '球' : '回'}ずつに分け、各${u}を精度の高いモデルで解析します(1${u === '球' ? '球' : '回'}あたり数十秒)`
+  }
+  for (const r of root.querySelectorAll<HTMLInputElement>('input[name=motion]')) {
+    r.addEventListener('change', () => {
+      const kind = r.value as MotionKind
+      if (kind === s.motion.motion) return
+      // 解析を開いていれば閉じる(動画はそのまま使う)。保存した解析は消さず、次の解析は別の解析になる
+      if (s.reps.length || s.stage1) {
+        if (!confirm(`開いている解析(${s.motion.label})を閉じて、${getMotion(kind).label}として解析し直しますか?(保存した解析は消えません)`)) return showMotion()
+        Object.assign(s, { id: null, createdAt: null, speedKmh: null, memo: '', plan: [], stage1: null, segments: [], reps: [], stage1Ms: null })
+      }
+      s.motion = getMotion(kind)
+      showMotion()
+      void renderRefs()
+    })
+  }
+
   // ---- 身長・体重とお手本の候補 ----
   async function renderRefs() {
     const pr = ctx.profile
     if (!pr) return
-    const { index } = await loadReferenceSet()
+    const md = s.motion
+    const { index } = await loadReferenceSet(md.motion)
+    if (md !== s.motion) return // 読み込み中に動作を切り替えた
     const ranked = rankByBody(index, pr.heightCm / 100, pr.massKg)
     const excluded = new Set(pr.excludedRefs)
     const cc = CONFIG.compare
@@ -81,18 +114,18 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
       const role = ex ? '外す' : ++k <= cc.nMean ? '平均・幅' : k <= cc.nWidth ? '幅' : ''
       return `<tr class="${ex ? 'muted' : ''}"><td><input type="checkbox" data-id="${e.id}" ${ex ? '' : 'checked'}></td><td>${esc(e.id)}</td>
         <td>${fmt(e.height_m * 100, 1)}</td><td>${fmt(e.mass_kg, 1)}</td><td>${fmt(e.speed_mph * 1.609, 1)}</td><td>${esc(e.level)}</td>
-        <td>${e.throws === 'L' ? '左(反転)' : '右'}</td><td>${fmt(r.distance, 2)}</td><td>${role}</td></tr>`
+        <td>${(e.bats ?? e.throws) === 'L' ? '左(反転)' : '右'}</td><td>${fmt(r.distance, 2)}</td><td>${role}</td></tr>`
     })
     const hs = index.map((e) => e.height_m * 100)
     const ws = index.map((e) => e.mass_kg)
     const nearest = ranked.find((r) => !excluded.has(r.entry.id))
     const far = nearest && nearest.distance > 1
     $(root, '#refs').innerHTML = `
-      <p class="note">OBP の ${index.length} 人(主に大学生)。身長 ${fmt(Math.min(...hs), 0)}〜${fmt(Math.max(...hs), 0)}cm、体重 ${fmt(Math.min(...ws), 0)}〜${fmt(Math.max(...ws), 0)}kg。
+      <p class="note">OBP の${md.motion === 'pitching' ? '投球' : '打撃'}データ ${index.length} 人(主に大学生)。身長 ${fmt(Math.min(...hs), 0)}〜${fmt(Math.max(...hs), 0)}cm、体重 ${fmt(Math.min(...ws), 0)}〜${fmt(Math.max(...ws), 0)}kg。
       あなたより背の低い選手 ${hs.filter((h) => h < pr.heightCm).length} 人・軽い選手 ${ws.filter((w) => w < pr.massKg).length} 人。
       距離は身長・体重の差を OBP 全体の標準偏差で割った値(1.0 = 標準偏差1つ分)。上位 ${cc.nMean} 名の平均を「お手本」、上位 ${cc.nWidth} 名のばらつきを「幅」にします。</p>
       ${far ? `<p class="warn">最も近い選手でも距離 ${fmt(nearest!.distance, 2)}。体格が近いお手本とは言いにくいので、差は目安として見てください。</p>` : ''}
-      <div class="scroll"><table class="kv"><tr><th>使う</th><th>選手</th><th>身長cm</th><th>体重kg</th><th>球速km/h</th><th>レベル</th><th>投げ</th><th>距離</th><th>役割</th></tr>${rows.join('')}</table></div>`
+      <div class="scroll"><table class="kv"><tr><th>使う</th><th>選手</th><th>身長cm</th><th>体重kg</th><th>${md.speedLabel}km/h</th><th>レベル</th><th>${md.sideLabel}</th><th>距離</th><th>役割</th></tr>${rows.join('')}</table></div>`
     for (const cb of root.querySelectorAll<HTMLInputElement>('#refs input[type=checkbox]')) {
       cb.addEventListener('change', () => {
         const set = new Set(ctx.profile!.excludedRefs)
@@ -192,6 +225,7 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
     }
   })
 
+  showMotion()
   updateStart()
   void renderRefs()
   void offerSaved()

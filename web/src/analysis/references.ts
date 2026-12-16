@@ -15,8 +15,10 @@ import {
 } from './compare'
 import { CONFIG } from './config'
 import type { MotionDef } from './features'
+import type { MotionKind } from './keyframes'
 
-const base = () => `${import.meta.env.BASE_URL}references/pitching/`
+/** お手本データの置き場所(動作ごと) */
+const base = (motion: MotionKind) => `${import.meta.env.BASE_URL}references/${motion}/`
 
 async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url)
@@ -29,24 +31,29 @@ export interface ReferenceSet {
   correlations: Correlations
 }
 
-let cache: Promise<ReferenceSet> | null = null
+const cache = new Map<MotionKind, Promise<ReferenceSet>>()
 const playerCache = new Map<string, Promise<PlayerJson>>()
 
-export function loadReferenceSet(): Promise<ReferenceSet> {
-  cache ??= Promise.all([getJson<IndexEntry[]>(base() + 'index.json'), getJson<Correlations>(base() + 'correlations.json')]).then(
-    ([index, correlations]) => ({ index, correlations }),
-  )
-  // 失敗したら残さない(次の呼び出しで読み直す)
-  cache.catch(() => (cache = null))
-  return cache
+export function loadReferenceSet(motion: MotionKind = 'pitching'): Promise<ReferenceSet> {
+  let c = cache.get(motion)
+  if (!c) {
+    c = Promise.all([getJson<IndexEntry[]>(base(motion) + 'index.json'), getJson<Correlations>(base(motion) + 'correlations.json')]).then(
+      ([index, correlations]) => ({ index, correlations }),
+    )
+    cache.set(motion, c)
+    // 失敗したら残さない(次の呼び出しで読み直す)
+    c.catch(() => cache.delete(motion))
+  }
+  return c
 }
 
-export function loadPlayerJson(id: string): Promise<PlayerJson> {
-  let p = playerCache.get(id)
+export function loadPlayerJson(id: string, motion: MotionKind = 'pitching'): Promise<PlayerJson> {
+  const key = `${motion}/${id}`
+  let p = playerCache.get(key)
   if (!p) {
-    p = getJson<PlayerJson>(`${base()}${id}.json`)
-    playerCache.set(id, p)
-    p.catch(() => playerCache.delete(id))
+    p = getJson<PlayerJson>(`${base(motion)}${id}.json`)
+    playerCache.set(key, p)
+    p.catch(() => playerCache.delete(key))
   }
   return p
 }
@@ -68,15 +75,15 @@ export interface ReferenceSelection {
 
 /** 身長・体重からお手本を選び、平均と幅・平均骨格を作る。excluded の選手は候補から外す */
 export async function selectReferences(heightM: number, massKg: number, motion: MotionDef, excluded: ReadonlySet<string> = new Set()): Promise<ReferenceSelection> {
-  const { index, correlations } = await loadReferenceSet()
+  const { index, correlations } = await loadReferenceSet(motion.motion)
   const cc = CONFIG.compare
   // 標準偏差は OBP 全体で計算するため、除外は並べた後で行う
   const ranked = rankByBody(index, heightM, massKg).filter((p) => !excluded.has(p.entry.id))
   const meanPlayers = ranked.slice(0, cc.nMean)
   const widthPlayers = ranked.slice(0, cc.nWidth)
   const stats = referenceStats(ranked, cc.nMean, cc.nWidth, motion.features.map((f) => f.id))
-  const players = await Promise.all(widthPlayers.map((p) => loadPlayerJson(p.entry.id).then(loadPlayer)))
-  const mm = meanMotion(players, cc.nMean)
+  const players = await Promise.all(widthPlayers.map((p) => loadPlayerJson(p.entry.id, motion.motion).then((d) => loadPlayer(d, motion.motion))))
+  const mm = meanMotion(players, cc.nMean, motion.motion)
   const hs = index.map((e) => e.height_m)
   const ws = index.map((e) => e.mass_kg)
   return {
