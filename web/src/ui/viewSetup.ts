@@ -1,14 +1,16 @@
-// 画面1: 動画登録(動作種別・身長と体重・自分の動画・お手本の候補)。設計書「画面設計」F1〜F4。
+// 画面1: 動画登録(動作種別・自分の動画・お手本の候補)。身長・体重の登録はホーム。設計書「画面設計」F1〜F4。
 
 import { CONFIG } from '../analysis/config'
 import { rankByBody } from '../analysis/compare'
 import { loadReferenceSet } from '../analysis/references'
 import type { PoseExport } from '../pose/poseExport'
 import { parseAnalysisFile } from '../storage/analysisFile'
+import { listAnalyses } from '../storage/db'
+import { findByVideo } from '../storage/history'
+import { readMp4Info } from '../video/mp4'
 import type { AppCtx, View } from './app'
 import { $, esc, fmt } from './common'
-import { saveProfile, validateProfile } from './profile'
-import { applyAnalysisFile, applyPoseFiles, newSession } from './session'
+import { applyAnalysisFile, applyPoseFiles, openSaved, saveAll } from './session'
 
 export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
   const p = ctx.profile
@@ -21,19 +23,8 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
     </section>
 
     <section>
-      <h2>身長・体重(お手本選びに使う)</h2>
-      <div class="row">
-        <label>身長 <input id="h" type="number" min="120" max="220" step="0.1" size="5" value="${p ? p.heightCm : ''}"> cm</label>
-        <label>体重 <input id="w" type="number" min="30" max="160" step="0.1" size="5" value="${p ? p.massKg : ''}"> kg</label>
-        <button id="saveProfile">保存</button>
-        <span id="profileMsg" class="note"></span>
-      </div>
-      <p class="note">この端末のブラウザの中にだけ保存します(外部には送りません)。</p>
-    </section>
-
-    <section>
       <h2>お手本の候補(体格の近い順)</h2>
-      <div id="refs" class="note">身長・体重を保存すると表示します</div>
+      <div id="refs" class="note">身長・体重を「ホーム」で登録すると表示します</div>
     </section>
 
     <section>
@@ -50,6 +41,8 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
         <span id="devLoader" hidden>開発用フォルダから: <input id="devName" value="889.mp4" size="10"> <button id="devLoad">読み込む</button></span>
       </div>
       <div id="videoMsg" class="note">${s.file ? `読み込み済み: ${esc(s.file.name)}` : ''}</div>
+      <div id="saved" class="warn" hidden><span></span> <button>保存した解析を開く</button></div>
+      <p id="needProfile" class="err" ${p ? 'hidden' : ''}>解析には身長・体重が必要です。「ホーム」で登録してください。</p>
       <div class="row">
         <button id="start" class="primary" disabled>解析を始める</button>
         <span class="note">動画全体を軽いモデルで走査して1球ずつに分け、各球を精度の高いモデルで解析します(1球あたり数十秒)</span>
@@ -105,32 +98,19 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
         const set = new Set(ctx.profile!.excludedRefs)
         if (cb.checked) set.delete(cb.dataset.id!)
         else set.add(cb.dataset.id!)
-        ctx.profile!.excludedRefs = [...set]
-        saveProfile(ctx.profile!)
+        ctx.setProfile({ ...ctx.profile!, excludedRefs: [...set] })
         void renderRefs()
       })
     }
   }
 
-  $(root, '#saveProfile').addEventListener('click', () => {
-    const h = Number($<HTMLInputElement>(root, '#h').value)
-    const w = Number($<HTMLInputElement>(root, '#w').value)
-    const err = validateProfile(h, w)
-    if (err) return msg('#profileMsg', err, true)
-    const prof = { heightCm: h, massKg: w, excludedRefs: ctx.profile?.excludedRefs ?? [] }
-    saveProfile(prof)
-    ctx.setProfile(prof)
-    msg('#profileMsg', '保存しました')
-    updateStart()
-    void renderRefs()
-  })
-
   // ---- 動画 ----
   async function useVideo(file: File) {
     msg('#videoMsg', '読み込み中…')
     try {
-      // 別の動画なら、前の解析は捨てる(書き出した JSON を読み込んだあとに同じ動画を選んだ場合は残す)
-      if (s.fileName && s.fileName !== file.name) Object.assign(s, { ...newSession(), videoUrl: s.videoUrl })
+      // 別の動画なら、開いている解析を閉じる(解析を読み込んだあとに同じ動画を選んだ場合は残す)
+      const { frameCount } = (await readMp4Info(file)).video
+      if ((s.fileName && s.fileName !== file.name) || (s.frameCount !== null && s.frameCount !== frameCount)) ctx.resetSession()
       await ctx.loadVideo(file)
       const v = s.info!.video
       const fps = s.info!.captureFps
@@ -140,6 +120,25 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
       msg('#videoMsg', String(e instanceof Error ? e.message : e), true)
     }
     updateStart()
+    void offerSaved()
+  }
+
+  /** この動画の解析を保存してあれば、開けるようにする(読み込み直したあとの続きから) */
+  async function offerSaved() {
+    if (!s.file || !s.info) return
+    const found = findByVideo(await listAnalyses(), s.file.name, s.info.video.frameCount)
+    const box = $(root, '#saved')
+    box.hidden = !found
+    if (!found) return
+    $(box, 'span').textContent = `この動画の解析が保存されています(${found.repCount} 球${found.pending ? `、残り ${found.pending} 球` : ''})。「解析を始める」は別の解析として最初から行います。`
+    $(box, 'button').onclick = async () => {
+      try {
+        await openSaved(s, found.id)
+        ctx.go('analyze')
+      } catch (e) {
+        msg('#videoMsg', String(e instanceof Error ? e.message : e), true)
+      }
+    }
   }
   $<HTMLInputElement>(root, '#file').addEventListener('change', (e) => {
     const f = (e.target as HTMLInputElement).files?.[0]
@@ -155,6 +154,9 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
     })
   }
   $(root, '#start').addEventListener('click', () => {
+    // すでに保存した解析を開いているときは、上書きせず別の解析にする
+    if (s.id) Object.assign(s, { id: null, createdAt: null, speedKmh: null, memo: '' })
+    s.plan = []
     s.stage1 = null
     s.segments = []
     s.reps = []
@@ -169,8 +171,12 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
     try {
       const datas = await Promise.all(files.map(async (f) => JSON.parse(await f.text()) as { format?: string }))
       const analysis = datas.find((d) => d.format === 'baseball-form-analyzer/analysis')
-      if (analysis) applyAnalysisFile(s, parseAnalysisFile(analysis))
-      else applyPoseFiles(s, datas.filter((d) => d.format === 'baseball-form-analyzer/pose') as PoseExport[])
+      if (analysis) {
+        const f = parseAnalysisFile(analysis)
+        if (s.file && s.file.name !== f.video_file_name) ctx.resetSession()
+        applyAnalysisFile(s, f)
+      } else applyPoseFiles(s, datas.filter((d) => d.format === 'baseball-form-analyzer/pose') as PoseExport[])
+      if (s.reps.length) saveAll(s)
       const ok = s.reps.filter((r) => r.analysis).length
       msg('#jsonMsg', `${s.fileName}: ${s.reps.length} 球を読み込みました(解析できた球 ${ok})。動画を選ぶと同期再生できます`)
       ctx.go('analyze')
@@ -181,5 +187,6 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
 
   updateStart()
   void renderRefs()
+  void offerSaved()
   return {}
 }

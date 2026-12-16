@@ -1,4 +1,5 @@
 import './style.css'
+import { registerServiceWorker } from './pwa/register'
 import { mountApp } from './ui/app'
 import { mountStep1 } from './ui/step1'
 
@@ -10,3 +11,11 @@ const route = () => {
 }
 window.addEventListener('hashchange', () => location.reload())
 route()
+
+registerServiceWorker((apply) => {
+  const bar = document.createElement('div')
+  bar.className = 'warn'
+  bar.innerHTML = '新しい版があります。解析中でなければ <button>更新する</button>'
+  bar.querySelector('button')!.addEventListener('click', apply)
+  document.body.prepend(bar)
+})

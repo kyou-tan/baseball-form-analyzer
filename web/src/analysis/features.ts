@@ -1,8 +1,8 @@
 // 1球の特徴量(Python の formlab/features.py と同じ計算)。自分の動画とお手本(OBP)で同じ定義。
-// 名前は「指標@キーフレーム」。名前・単位・扱い(数値比較 / 参考)は動作定義 public/motions/pitching.json に置く。
+// 名前は「指標@キーフレーム」。名前・単位・扱い(数値比較 / 参考)は動作定義 src/motions/pitching.json に置く。
 // 入力は正規化した座標(両腰の中点が原点、スケールで割った値、投球方向が +x、y は下が正)とキーフレームの添字。
 
-import pitchingMotion from '../../public/motions/pitching.json'
+import pitchingMotion from '../motions/pitching.json'
 import { elbowAngle, elbowHeight, frontKneeAngle, trunkTilt } from './angles'
 import { L_ANKLE, R_ANKLE, type Pts } from './points'
 

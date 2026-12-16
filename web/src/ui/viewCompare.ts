@@ -14,7 +14,7 @@ import { KEY_EVENTS } from '../analysis/rep'
 import type { AppCtx, View } from './app'
 import { $, esc, fitCanvas, fmt, fmtUnit, signed } from './common'
 import { drawGraph, drawPts } from './draw'
-import { repStatus, usableReps, type RepState } from './session'
+import { repStatus, saveHead, usableReps, type RepState } from './session'
 
 const OWN = '#ff8c1a'
 const OWN_LEFT = '#3fa9f5'
@@ -63,14 +63,18 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
         <label>球速 <input id="speedKmh" type="number" min="0" max="200" step="0.1" size="6" value="${s.speedKmh ?? ''}"> km/h</label>
         <label>メモ <input id="memo" size="30" value="${esc(s.memo)}"></label>
       </div>
-      <p class="note">入力しなくても比較はできます。「解析結果を書き出す」で一緒に保存されます(推移のグラフはステップ7)。</p>
+      <p class="note">入力しなくても比較はできます。端末に保存され、球速はホーム画面の推移グラフに表示されます。</p>
     </section>
   `
   $<HTMLInputElement>(root, '#speedKmh').addEventListener('change', (e) => {
     const v = Number((e.target as HTMLInputElement).value)
     s.speedKmh = (e.target as HTMLInputElement).value === '' || !(v > 0) ? null : v
+    if (s.id) saveHead(s)
   })
-  $<HTMLInputElement>(root, '#memo').addEventListener('change', (e) => (s.memo = (e.target as HTMLInputElement).value))
+  $<HTMLInputElement>(root, '#memo').addEventListener('change', (e) => {
+    s.memo = (e.target as HTMLInputElement).value
+    if (s.id) saveHead(s)
+  })
 
   const side = $<HTMLCanvasElement>(root, '#side')
   if (hasVideo) $(root, '#stageHost').append(ctx.stage.root)

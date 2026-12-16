@@ -118,6 +118,21 @@ function summarize(
   }
 }
 
+/** 画面が隠れていれば、戻る(か中止される)まで待つ。隠れている間はコマが表示されず、正しく取り出せないため */
+function whenVisible(signal?: AbortSignal): Promise<void> {
+  if (!document.hidden || signal?.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const check = () => {
+      if (document.hidden && !signal?.aborted) return
+      document.removeEventListener('visibilitychange', check)
+      signal?.removeEventListener('abort', check)
+      resolve()
+    }
+    document.addEventListener('visibilitychange', check)
+    signal?.addEventListener('abort', check)
+  })
+}
+
 /** シーク方式: 範囲のコマを1つずつ表示させて取り出す */
 export async function runSeekMode(o: RunOptions): Promise<{ records: FrameRecord[]; stats: RunStats }> {
   const { video, info, client } = o
@@ -132,14 +147,24 @@ export async function runSeekMode(o: RunOptions): Promise<{ records: FrameRecord
   const targets = steppedFrames(o.firstFrame, o.lastFrame, o.frameStep ?? 1)
   const total = targets.length
 
-  for (const i of targets) {
+  for (let n = 0, retry = false; n < targets.length; n++) {
+    const i = targets[n]
+    await whenVisible(o.signal)
     if (o.signal?.aborted) break
-    const target = seekTimeForFrame(pts, info.frameDurSec, i)
+    // やり直すときは、同じコマの中で時刻を少しずらす(同じ時刻へのシークではコマが表示し直されないことがある)
+    const target = seekTimeForFrame(pts, info.frameDurSec, i) + (retry ? info.frameDurSec[i] * 0.1 : 0)
     const frameShown = nextVideoFrame(video, CONFIG.video.seekTimeoutMs)
     const seeked = new Promise<void>((r) => video.addEventListener('seeked', () => r(), { once: true }))
     video.currentTime = target
     await seeked
     const meta = await frameShown
+
+    // 取り出す途中で画面が隠れたコマは、戻ってからやり直す
+    retry = !meta && document.hidden
+    if (retry) {
+      n--
+      continue
+    }
 
     let frameIndex = i
     let mediaTime: number | null = null

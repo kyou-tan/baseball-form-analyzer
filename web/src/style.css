@@ -201,3 +201,9 @@ canvas.graph {
     flex-direction: column;
   }
 }
+
+/* 一覧のボタンは、狭い画面でも文字を折り返さない */
+table.list td.actions,
+table.list td.actions button {
+  white-space: nowrap;
+}

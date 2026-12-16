@@ -10,11 +10,13 @@ import { segmentPose, stage1FrameStep, stage2Range } from '../analysis/segment'
 import { stage1Model, stage2Model } from '../pose/pipeline'
 import type { PoseExport } from '../pose/poseExport'
 import { drawSkeleton } from '../pose/skeleton'
+import { keepAwake } from '../pwa/wakeLock'
 import { analysisFileName } from '../storage/analysisFile'
+import { remainingRanges } from '../storage/history'
 import { parseFrameRanges } from '../video/frames'
 import type { AppCtx, View } from './app'
 import { $, esc, fmt, saveJson } from './common'
-import { makeRep, reanalyze, repStatus, toAnalysisFile, usableReps, type RepState } from './session'
+import { makeRep, reanalyze, repStatus, saveRep, saveStage1, toAnalysisFile, usableReps, type RepState } from './session'
 
 const KF_LABEL: Record<KeyEvent, string> = { peak_knee_height: '足上げ最高点', foot_plant: '足着地', ball_release: 'リリース' }
 
@@ -39,6 +41,9 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
       <div id="steps" class="mono"></div>
       <progress id="progress" value="0" max="1"></progress> <span id="progressText" class="note"></span>
       <div class="row"><button id="abort" disabled>中止</button><button id="rerun" ${hasVideo ? '' : 'disabled'}>最初から解析し直す</button></div>
+      <p id="hiddenNote" class="note" hidden>画面を離れている間は解析が止まり、戻ると続きから進みます。</p>
+      <div id="resume" class="warn" hidden><span></span> <button id="resumeBtn" ${hasVideo ? '' : 'disabled'}>続きを解析</button></div>
+      <div class="row" ${hasVideo ? 'hidden' : ''}><label>動画を選ぶ <input type="file" id="pickVideo" accept="video/*"></label><span id="pickMsg" class="note err"></span></div>
     </section>
 
     <section>
@@ -55,7 +60,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
     <section id="editor" ${hasVideo ? '' : 'hidden'}>
       <h2 id="editorTitle">動画</h2>
       <div id="stageHost"></div>
-      <p id="noVideo" class="note" ${hasVideo ? 'hidden' : ''}>動画が読み込まれていません。「1. 動画登録」で同じ動画を選ぶと、コマを見ながら直せます。下のコマ番号で直すこともできます。</p>
+      <p id="noVideo" class="note" ${hasVideo ? 'hidden' : ''}>動画が読み込まれていません。上の「動画を選ぶ」で同じ動画を選ぶと、コマを見ながら直せます。下のコマ番号で直すこともできます。</p>
       <div class="row">
         <button data-step="-10">◀◀ 10</button><button data-step="-1">◀ 1</button>
         <button data-step="1">1 ▶</button><button data-step="10">10 ▶▶</button>
@@ -82,8 +87,11 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
   let abort: AbortController | null = null
   let selected: RepState | null = null
   let editFrame = 0
+  /** この画面を離れたあとは、解析の後始末が画面を書き換えないようにする(同じ場所に次の画面が入るため) */
+  let left = false
   const steps: string[] = []
   const log = (line: string, replaceLast = false) => {
+    if (left) return
     if (replaceLast) steps[steps.length - 1] = line
     else steps.push(line)
     $(root, '#steps').innerHTML = steps.map(esc).join('<br>')
@@ -95,13 +103,22 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
    */
   const running = () => abort !== null
   const setBusy = (busy: boolean) => {
+    if (left) return
+    $(root, '#hiddenNote').hidden = !busy
+    renderResume()
     $<HTMLButtonElement>(root, '#abort').disabled = !busy
     $<HTMLButtonElement>(root, '#rerun').disabled = busy || !hasVideo
     $<HTMLButtonElement>(root, '#addRep').disabled = busy || !hasVideo
     for (const el of root.querySelectorAll<HTMLButtonElement | HTMLInputElement>('#editor button, #editor input')) el.disabled = busy
     $(root, '#busyNote').hidden = !busy
   }
+  const renderResume = () => {
+    const n = remainingRanges(s.plan, s.reps).length
+    $(root, '#resume').hidden = running() || n === 0
+    $(root, '#resume span').textContent = `途中で止まった解析があります(残り ${n} 球)。` + (hasVideo ? '' : '同じ動画を選ぶと続きから解析できます。')
+  }
   const progress = (done: number, total: number, label: string, elapsedMs: number) => {
+    if (left) return
     $<HTMLProgressElement>(root, '#progress').value = total ? done / total : 0
     const remain = done > 0 ? (elapsedMs / done) * (total - done) / 1000 : NaN
     $(root, '#progressText').textContent = `${label} ${done} / ${total} コマ(経過 ${fmt(elapsedMs / 1000, 0)} 秒、残り約 ${fmt(remain, 0)} 秒)`
@@ -109,6 +126,8 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
 
   // ---- 球の一覧 ----
   function renderReps() {
+    if (left) return
+    renderResume()
     const usable = usableReps(s).length
     const rows = s.reps.map((r) => {
       const a = r.analysis
@@ -148,7 +167,9 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
     }
     for (const cb of root.querySelectorAll<HTMLInputElement>('#reps input[data-exclude]')) {
       cb.addEventListener('change', () => {
-        s.reps.find((r) => r.no === Number(cb.dataset.exclude))!.excluded = cb.checked
+        const rep = s.reps.find((r) => r.no === Number(cb.dataset.exclude))!
+        rep.excluded = cb.checked
+        saveRep(s, rep)
         renderReps()
       })
     }
@@ -210,6 +231,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
     if (!selected || running()) return
     selected.overrides = { ...selected.overrides, [k]: editFrame }
     reanalyze(selected)
+    saveRep(s, selected)
     renderReps()
     drawInfo(editFrame)
   }
@@ -220,6 +242,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
     if (!selected || running()) return
     selected.overrides = {}
     reanalyze(selected)
+    saveRep(s, selected)
     renderReps()
     drawInfo(editFrame)
   })
@@ -238,7 +261,8 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
   if (hasVideo) $(root, '#stageHost').append(ctx.stage.root)
 
   // ---- 解析の実行 ----
-  async function runRep(range: [number, number], source: 'auto' | 'manual', label: string): Promise<void> {
+  // 1段目が終わった時点と、1球終わるごとに端末に保存する(読み込み直しても続きから解析できる)
+  async function runRep(range: [number, number], source: 'auto' | 'manual', label: string, signal: AbortSignal): Promise<RepState> {
     const t0 = performance.now()
     const { data } = await ctx.runner.run({
       video: ctx.stage.video,
@@ -248,82 +272,115 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
       first: range[0],
       last: range[1],
       step: 1,
-      signal: abort!.signal,
+      signal,
       onProgress: (p) => progress(p.done, p.total, label, p.elapsedMs),
     })
     const no = Math.max(0, ...s.reps.map((r) => r.no)) + 1
-    s.reps.push(makeRep(no, data, source, performance.now() - t0))
+    const rep = makeRep(no, data, source, performance.now() - t0)
+    s.reps.push(rep)
     s.reps.sort((a, b) => a.range[0] - b.range[0])
+    saveRep(s, rep)
+    renderReps()
+    return rep
+  }
+
+  /** 1段目: 動画全体を間引いて推定し、1球ずつに分ける。成功したら前の結果と入れ替える */
+  async function runStage1(signal: AbortSignal) {
+    const info = s.info!
+    const fc = info.video.frameCount
+    const step = stage1FrameStep(info.captureFps ?? info.video.fileFps)
+    log(`モデル(${stage1Model()})を準備中…`)
+    await ctx.runner.ensure(stage1Model())
+    log(`1段目: 動画全体を ${step} コマごとに ${stage1Model()} で推定中…(推論 ${ctx.runner.ready?.delegate})`, true)
+    const t1 = performance.now()
+    const { data } = await ctx.runner.run({
+      video: ctx.stage.video, info, fileName: s.fileName, model: stage1Model(), first: 0, last: fc - 1, step, signal,
+      onProgress: (p) => progress(p.done, p.total, '1段目', p.elapsedMs),
+    })
+    const stage1Ms = performance.now() - t1
+    const pose1 = parsePose(data)
+    const { segments } = segmentPose(pose1)
+    const accepted = segments.filter((x) => x.accepted)
+    log(`1段目: ${fmt(stage1Ms / 1000, 0)} 秒。${accepted.length} 球を見つけました` +
+      (segments.length > accepted.length ? `(外した候補 ${segments.length - accepted.length}: ${segments.filter((x) => !x.accepted).map((x) => `#${x.startFrame}〜 ${x.reason}`).join('、')})` : ''), true)
+    if (!accepted.length) throw new Error('球が見つかりませんでした。撮り方(真横・全身・投げる前に止まる)を確かめてください')
+    s.stage1 = data
+    s.stage1Ms = stage1Ms
+    s.segments = segments
+    s.plan = accepted.map((seg) => stage2Range(seg, pose1.fpsReal, fc))
+    s.reps = []
+    saveStage1(s)
     renderReps()
   }
 
-  async function runAll() {
+  /** resume なら1段目を飛ばして、まだ解析していない球だけを解析する */
+  async function runAll(resume = false) {
     if (!s.info || !s.file || running()) return
     abort = new AbortController()
+    const { signal } = abort
+    const releaseWake = keepAwake()
     setBusy(true)
     steps.length = 0
-    s.reps = []
     selected = null
     $(root, '#editorTitle').textContent = '動画(解析中はコマを順に表示します)'
-    renderReps()
     const t0 = performance.now()
     try {
-      const fc = s.info.video.frameCount
-      const step = stage1FrameStep(s.info.captureFps ?? s.info.video.fileFps)
-      log(`モデル(${stage1Model()})を準備中…`)
-      await ctx.runner.ensure(stage1Model())
-      log(`1段目: 動画全体を ${step} コマごとに ${stage1Model()} で推定中…(推論 ${ctx.runner.ready?.delegate})`, true)
-      const t1 = performance.now()
-      const { data } = await ctx.runner.run({
-        video: ctx.stage.video, info: s.info, fileName: s.fileName, model: stage1Model(), first: 0, last: fc - 1, step, signal: abort.signal,
-        onProgress: (p) => progress(p.done, p.total, '1段目', p.elapsedMs),
-      })
-      s.stage1 = data
-      s.stage1Ms = performance.now() - t1
-      const pose1 = parsePose(data)
-      const { segments } = segmentPose(pose1)
-      s.segments = segments
-      const accepted = segments.filter((x) => x.accepted)
-      log(`1段目: ${fmt(s.stage1Ms / 1000, 0)} 秒。${accepted.length} 球を見つけました` +
-        (segments.length > accepted.length ? `(外した候補 ${segments.length - accepted.length}: ${segments.filter((x) => !x.accepted).map((x) => `#${x.startFrame}〜 ${x.reason}`).join('、')})` : ''), true)
-      if (!accepted.length) throw new Error('球が見つかりませんでした。撮り方(真横・全身・投げる前に止まる)を確かめてください')
+      if (!resume) await runStage1(signal)
+      const todo = remainingRanges(s.plan, s.reps)
+      const total = s.plan.length
       log(`2段目のモデル(${stage2Model()})を準備中…(初回は約 31MB のダウンロード)`)
       await ctx.runner.ensure(stage2Model())
       log(`2段目: 各球を全コマ ${stage2Model()} で推定(推論 ${ctx.runner.ready?.delegate})`, true)
-      for (const [k, seg] of accepted.entries()) {
-        const range = stage2Range(seg, pose1.fpsReal, fc)
-        log(`  ${k + 1}/${accepted.length} 球目 #${range[0]}〜#${range[1]} を推定中…`)
-        await runRep(range, 'auto', `2段目 ${k + 1}/${accepted.length} 球目`)
-        const last = s.reps.find((r) => r.range[0] === range[0])!
-        log(`  ${k + 1}/${accepted.length} 球目 #${range[0]}〜#${range[1]}: ${fmt(last.elapsedMs! / 1000, 0)} 秒${last.error ? `(解析できない: ${last.error})` : ''}`, true)
+      for (const [k, range] of todo.entries()) {
+        const no = total - todo.length + k + 1
+        const name = `${no}/${total} 球目 #${range[0]}〜#${range[1]}`
+        log(`  ${name} を推定中…`)
+        const rep = await runRep(range, 'auto', `2段目 ${no}/${total} 球目`, signal)
+        log(`  ${name}: ${fmt(rep.elapsedMs! / 1000, 0)} 秒${rep.error ? `(解析できない: ${rep.error})` : ''}`, true)
       }
-      const per = s.reps.map((r) => r.elapsedMs ?? 0)
-      log(`完了: 全体 ${fmt((performance.now() - t0) / 1000, 0)} 秒(1段目 ${fmt(s.stage1Ms / 1000, 0)} 秒、2段目 1球あたり平均 ${fmt(per.reduce((a, b) => a + b, 0) / per.length / 1000, 0)} 秒)`)
+      log(`完了: ${fmt((performance.now() - t0) / 1000, 0)} 秒`)
     } catch (e) {
       log(e instanceof DOMException && e.name === 'AbortError' ? '中止しました' : `エラー: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
+      releaseWake()
       abort = null
       setBusy(false)
-      $(root, '#progressText').textContent = ''
+      if (!left) $(root, '#progressText').textContent = ''
     }
   }
 
   $(root, '#abort').addEventListener('click', () => abort?.abort())
   $(root, '#rerun').addEventListener('click', () => void runAll())
+  $(root, '#resumeBtn').addEventListener('click', () => void runAll(true))
+  $<HTMLInputElement>(root, '#pickVideo').addEventListener('change', async (e) => {
+    const file = (e.target as HTMLInputElement).files?.[0]
+    if (!file) return
+    try {
+      await ctx.loadVideo(file)
+      ctx.go('analyze')
+    } catch (err) {
+      $(root, '#pickMsg').textContent = err instanceof Error ? err.message : String(err)
+    }
+  })
   $(root, '#addRep').addEventListener('click', async () => {
     if (!s.info || running()) return
+    let releaseWake = () => {}
     try {
       const ranges = parseFrameRanges($<HTMLInputElement>(root, '#addRange').value, s.info.video.frameCount)
       abort = new AbortController()
+      const { signal } = abort
+      releaseWake = keepAwake()
       setBusy(true)
+      if (!s.id) saveStage1(s)
       for (const r of ranges) {
         log(`手で足した範囲 #${r[0]}〜#${r[1]} を推定中…`)
-        await runRep(r, 'manual', '追加')
+        await runRep(r, 'manual', '追加', signal)
         log(`手で足した範囲 #${r[0]}〜#${r[1]}: 完了`, true)
       }
     } catch (e) {
       log(`エラー: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
+      releaseWake()
       abort = null
       setBusy(false)
     }
@@ -334,9 +391,9 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
   })
 
   renderReps()
-  if (s.reps.length) {
-    log(`${s.reps.length} 球(${s.stage1Ms !== null ? '解析済み' : '読み込んだ結果'})`)
-    select(s.reps[0])
+  if (s.reps.length || s.plan.length) {
+    log(`${s.reps.length} 球(${s.stage1Ms !== null ? '解析済み' : '保存・読み込みした結果'})`)
+    if (s.reps.length) select(s.reps[0])
   } else if (hasVideo) void runAll()
   else log('動画がありません。「1. 動画登録」で動画を選んでください')
 
@@ -350,6 +407,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
       if (selected && !abort) drawInfo(frame)
     },
     leave() {
+      left = true
       abort?.abort()
       document.removeEventListener('keydown', onKey)
     },

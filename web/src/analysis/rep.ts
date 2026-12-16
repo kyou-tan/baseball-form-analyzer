@@ -109,6 +109,9 @@ export function analyzeRep(pose: PoseData, motion: MotionKind = 'pitching', over
   if (frames.foot_plant === null) throw new Error(`足着地が見つからないので正規化できません(${notes.join('、')})`)
 
   const plant = searchSorted(pose.frame, frames.foot_plant)
+  if (plant === 0 && pose.frame[0] === frames.foot_plant) {
+    throw new Error(`足着地 #${frames.foot_plant} が範囲の最初のコマです。足着地より前のコマがないと解析できないので、あとのコマを選ぶか、前を広げた範囲で球を足してください`)
+  }
   if (!(plant > 0 && plant < pose.frame.length) || pose.frame[plant] !== frames.foot_plant) {
     throw new Error(`足着地 #${frames.foot_plant} が範囲 #${pose.frame[0]}〜#${pose.frame[pose.frame.length - 1]} の中にありません`)
   }

@@ -43,3 +43,13 @@ export function fitCanvas(canvas: HTMLCanvasElement, cssW: number, cssH: number)
   canvas.height = Math.round(cssH * dpr)
   return dpr
 }
+
+/** 端末への保存を待たずに進める。失敗したら画面の上に知らせる */
+export function persist(saving: Promise<unknown>): void {
+  saving.catch((e: unknown) => {
+    const el = document.querySelector<HTMLElement>('#saveWarn')
+    if (!el) return
+    el.hidden = false
+    el.textContent = `端末に保存できませんでした(${e instanceof Error ? e.message : String(e)})。「解析結果を書き出す」でファイルに残してください。`
+  })
+}

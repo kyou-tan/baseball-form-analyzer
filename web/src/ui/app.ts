@@ -1,17 +1,18 @@
-// アプリの画面(ステップ6): 動画登録 → 解析・確認 → 比較。ホーム・履歴(IndexedDB)はステップ7。
+// アプリの画面: ホーム(履歴・身長と体重) → 動画登録 → 解析・確認 → 比較。
 // 動画の <video> とその上に重ねる canvas は1組だけ作り、表示中の画面に移して使う。
 
 import { PoseRunner } from '../pose/pipeline'
 import { nearestFrame, seekTimeForFrame } from '../video/frames'
 import { readMp4Info } from '../video/mp4'
-import { $ } from './common'
-import { loadProfile, type Profile } from './profile'
+import { $, persist } from './common'
+import { loadProfile, saveProfile, type Profile } from './profile'
 import { newSession, type Session } from './session'
 import { mountAnalyze } from './viewAnalyze'
 import { mountCompare } from './viewCompare'
+import { mountHome } from './viewHome'
 import { mountSetup } from './viewSetup'
 
-export type ViewName = 'setup' | 'analyze' | 'compare'
+export type ViewName = 'home' | 'setup' | 'analyze' | 'compare'
 
 export interface Stage {
   root: HTMLDivElement
@@ -33,7 +34,9 @@ export interface AppCtx {
   stage: Stage
   go(view: ViewName): void
   setProfile(p: Profile): void
-  /** 動画を読み込む(MP4 の時刻表を読み、<video> に入れる) */
+  /** 開いている解析と動画を閉じる */
+  resetSession(): void
+  /** 動画を読み込む(MP4 の時刻表を読み、<video> に入れる)。開いている解析とコマ数が違えば失敗する */
   loadVideo(file: File): Promise<void>
   /** 今表示しているコマの番号 */
   currentFrame(): number
@@ -43,7 +46,10 @@ export interface AppCtx {
   redraw(): void
 }
 
+const VIEWS = { home: mountHome, setup: mountSetup, analyze: mountAnalyze, compare: mountCompare }
+
 const TABS: Array<[ViewName, string]> = [
+  ['home', 'ホーム'],
   ['setup', '1. 動画登録'],
   ['analyze', '2. 解析・確認'],
   ['compare', '3. 比較'],
@@ -55,6 +61,7 @@ export function mountApp(root: HTMLElement): void {
       <h1>野球フォーム解析 <small>投球(右投げ)・お手本と比較</small></h1>
       <nav class="tabs">${TABS.map(([v, l]) => `<button data-view="${v}">${l}</button>`).join('')}</nav>
     </header>
+    <div id="saveWarn" class="warn" hidden></div>
     <main id="view"></main>
     <footer class="note attribution">
       お手本データ: <a href="https://github.com/drivelineresearch/openbiomechanics" target="_blank" rel="noopener">OpenBiomechanics Project</a>
@@ -73,11 +80,11 @@ export function mountApp(root: HTMLElement): void {
   const stage: Stage = { root: stageRoot, video: $(stageRoot, 'video'), overlay: $(stageRoot, 'canvas') }
 
   let current: View | null = null
-  let currentName: ViewName = 'setup'
+  let currentName: ViewName = 'home'
 
   const ctx: AppCtx = {
     session: newSession(),
-    profile: loadProfile(),
+    profile: null,
     runner: new PoseRunner(),
     stage,
     go(view) {
@@ -86,15 +93,31 @@ export function mountApp(root: HTMLElement): void {
       currentName = view
       for (const b of root.querySelectorAll<HTMLButtonElement>('.tabs button')) b.classList.toggle('active', b.dataset.view === view)
       viewRoot.innerHTML = ''
-      current = view === 'setup' ? mountSetup(viewRoot, ctx) : view === 'analyze' ? mountAnalyze(viewRoot, ctx) : mountCompare(viewRoot, ctx)
+      current = VIEWS[view](viewRoot, ctx)
       window.scrollTo(0, 0)
     },
     setProfile(p) {
       ctx.profile = p
+      persist(saveProfile(p))
+    },
+    resetSession() {
+      const s = ctx.session
+      if (s.videoUrl) {
+        URL.revokeObjectURL(s.videoUrl)
+        stage.video.removeAttribute('src')
+        stage.video.load()
+      }
+      Object.assign(s, newSession())
     },
     async loadVideo(file) {
       const s = ctx.session
-      s.info = await readMp4Info(file)
+      const info = await readMp4Info(file)
+      if (s.frameCount !== null && info.video.frameCount !== s.frameCount) {
+        throw new Error(`開いている解析(${s.fileName}、${s.frameCount} コマ)と違う動画です(${info.video.frameCount} コマ)`)
+      }
+      s.info = info
+      s.frameCount = info.video.frameCount
+      s.recordedAt ??= new Date(file.lastModified).toISOString()
       if (s.videoUrl) URL.revokeObjectURL(s.videoUrl)
       s.file = file
       s.videoUrl = URL.createObjectURL(file)
@@ -148,5 +171,9 @@ export function mountApp(root: HTMLElement): void {
   }).observe(stage.video)
 
   for (const b of root.querySelectorAll<HTMLButtonElement>('.tabs button')) b.addEventListener('click', () => ctx.go(b.dataset.view as ViewName))
-  ctx.go(currentName)
+  // 身長・体重を読み込んでから最初の画面を出す
+  loadProfile()
+    .then((p) => (ctx.profile = p))
+    .catch((e: unknown) => persist(Promise.reject(e)))
+    .finally(() => ctx.go(currentName))
 }

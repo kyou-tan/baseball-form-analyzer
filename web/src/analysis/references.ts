@@ -1,5 +1,5 @@
 // お手本データ(OBP 由来、web/public/references/)の読み込みと、比較に使う形への組み立て。
-// ファイルは GitHub Pages から配信する静的 JSON(ステップ7で Service Worker のキャッシュに入れる)。
+// ファイルは GitHub Pages から配信する静的 JSON(Service Worker がまとめてキャッシュする)。
 
 import {
   loadPlayer,
@@ -36,6 +36,8 @@ export function loadReferenceSet(): Promise<ReferenceSet> {
   cache ??= Promise.all([getJson<IndexEntry[]>(base() + 'index.json'), getJson<Correlations>(base() + 'correlations.json')]).then(
     ([index, correlations]) => ({ index, correlations }),
   )
+  // 失敗したら残さない(次の呼び出しで読み直す)
+  cache.catch(() => (cache = null))
   return cache
 }
 
@@ -44,6 +46,7 @@ export function loadPlayerJson(id: string): Promise<PlayerJson> {
   if (!p) {
     p = getJson<PlayerJson>(`${base()}${id}.json`)
     playerCache.set(id, p)
+    p.catch(() => playerCache.delete(id))
   }
   return p
 }
