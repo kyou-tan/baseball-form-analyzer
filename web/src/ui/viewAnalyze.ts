@@ -69,6 +69,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
         <button id="resetKf">自動検出に戻す</button>
       </div>
       <div id="kfInfo" class="note"></div>
+      <p id="busyNote" class="note" hidden>解析中は、球の選択・コマ送り・キーフレームの修正はできません(推定と同じ動画を使うため)。終わってから操作してください。</p>
     </section>
 
     <details>
@@ -86,6 +87,19 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
     if (replaceLast) steps[steps.length - 1] = line
     else steps.push(line)
     $(root, '#steps').innerHTML = steps.map(esc).join('<br>')
+  }
+  /**
+   * 推定中か。推定は表示用と同じ video 要素をシークしてコマを取り出すので、推定中に画面からシークすると
+   * 推定するコマが入れ替わる。推定中は、動画を動かす操作(球の選択・コマ送り・キーフレームの設定)と
+   * 別の推定の開始を受け付けない
+   */
+  const running = () => abort !== null
+  const setBusy = (busy: boolean) => {
+    $<HTMLButtonElement>(root, '#abort').disabled = !busy
+    $<HTMLButtonElement>(root, '#rerun').disabled = busy || !hasVideo
+    $<HTMLButtonElement>(root, '#addRep').disabled = busy || !hasVideo
+    for (const el of root.querySelectorAll<HTMLButtonElement | HTMLInputElement>('#editor button, #editor input')) el.disabled = busy
+    $(root, '#busyNote').hidden = !busy
   }
   const progress = (done: number, total: number, label: string, elapsedMs: number) => {
     $<HTMLProgressElement>(root, '#progress').value = total ? done / total : 0
@@ -142,6 +156,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
 
   // ---- 修正画面 ----
   function select(rep: RepState, frame?: number) {
+    if (running()) return
     selected = rep
     $(root, '#editor').hidden = false
     $(root, '#editorTitle').textContent = `${rep.no}球目のキーフレーム(#${rep.range[0]}〜#${rep.range[1]})`
@@ -155,7 +170,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
   }
 
   async function goto(f: number) {
-    if (!selected) return
+    if (!selected || running()) return
     editFrame = Math.max(selected.range[0], Math.min(selected.range[1], Math.round(f)))
     if (hasVideo) await ctx.showFrame(editFrame)
     else drawInfo(editFrame)
@@ -192,7 +207,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
   }
 
   function setKeyframe(k: KeyEvent) {
-    if (!selected) return
+    if (!selected || running()) return
     selected.overrides = { ...selected.overrides, [k]: editFrame }
     reanalyze(selected)
     renderReps()
@@ -202,7 +217,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
   for (const b of root.querySelectorAll<HTMLButtonElement>('[data-step]')) b.addEventListener('click', () => void goto(editFrame + Number(b.dataset.step)))
   for (const b of root.querySelectorAll<HTMLButtonElement>('[data-set]')) b.addEventListener('click', () => setKeyframe(b.dataset.set as KeyEvent))
   $(root, '#resetKf').addEventListener('click', () => {
-    if (!selected) return
+    if (!selected || running()) return
     selected.overrides = {}
     reanalyze(selected)
     renderReps()
@@ -243,10 +258,9 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
   }
 
   async function runAll() {
-    if (!s.info || !s.file) return
+    if (!s.info || !s.file || running()) return
     abort = new AbortController()
-    $<HTMLButtonElement>(root, '#abort').disabled = false
-    $<HTMLButtonElement>(root, '#rerun').disabled = true
+    setBusy(true)
     steps.length = 0
     s.reps = []
     selected = null
@@ -289,8 +303,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
       log(e instanceof DOMException && e.name === 'AbortError' ? '中止しました' : `エラー: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
       abort = null
-      $<HTMLButtonElement>(root, '#abort').disabled = true
-      $<HTMLButtonElement>(root, '#rerun').disabled = !hasVideo
+      setBusy(false)
       $(root, '#progressText').textContent = ''
     }
   }
@@ -298,11 +311,11 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
   $(root, '#abort').addEventListener('click', () => abort?.abort())
   $(root, '#rerun').addEventListener('click', () => void runAll())
   $(root, '#addRep').addEventListener('click', async () => {
-    if (!s.info) return
+    if (!s.info || running()) return
     try {
       const ranges = parseFrameRanges($<HTMLInputElement>(root, '#addRange').value, s.info.video.frameCount)
       abort = new AbortController()
-      $<HTMLButtonElement>(root, '#abort').disabled = false
+      setBusy(true)
       for (const r of ranges) {
         log(`手で足した範囲 #${r[0]}〜#${r[1]} を推定中…`)
         await runRep(r, 'manual', '追加')
@@ -312,7 +325,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
       log(`エラー: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
       abort = null
-      $<HTMLButtonElement>(root, '#abort').disabled = true
+      setBusy(false)
     }
   })
   $(root, '#toCompare').addEventListener('click', () => ctx.go('compare'))
