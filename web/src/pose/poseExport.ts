@@ -67,6 +67,8 @@ export interface PoseExport {
   }
   /** 推定したコマの範囲(両端を含む) */
   range: { first_frame: number; last_frame: number }
+  /** 何コマごとに推定したか(1 = 全コマ。2段解析の1段目は間引く)。無ければ 1 として読む */
+  frame_step: number
   /** 範囲内で取り出せなかったコマの番号 */
   missing_frames: number[]
   frames: ExportFrame[]
@@ -81,6 +83,8 @@ export interface BuildExportInput {
   delegate: DelegatePreference
   firstFrame: number
   lastFrame: number
+  /** 省略時 1 */
+  frameStep?: number
   poses: Iterable<PoseFrame>
   missingFrames: number[]
   now?: Date
@@ -148,6 +152,7 @@ export function buildPoseExport(input: BuildExportInput): PoseExport {
       landmark_names: LANDMARK_NAMES,
     },
     range: { first_frame: input.firstFrame, last_frame: input.lastFrame },
+    frame_step: input.frameStep ?? 1,
     missing_frames: input.missingFrames,
     frames,
   }
@@ -155,10 +160,11 @@ export function buildPoseExport(input: BuildExportInput): PoseExport {
 
 /**
  * 書き出しファイル名。.gitignore の *.pose.json に当たる名前にする。
- * 例: 889.mp4 を lite で全コマ → 889.lite.pose.json、一部の範囲 → 889.lite.f120-479.pose.json
+ * 例: 889.mp4 を lite で全コマ → 889.lite.pose.json、一部の範囲 → 889.lite.f120-479.pose.json、
+ *     12コマごとに間引いて全体 → 889.lite.s12.pose.json
  */
-export function exportFileName(videoName: string, model: PoseModel, firstFrame: number, lastFrame: number, frameCount: number): string {
+export function exportFileName(videoName: string, model: PoseModel, firstFrame: number, lastFrame: number, frameCount: number, frameStep = 1): string {
   const base = videoName.replace(/\.[^.]+$/, '').replace(/[^\w\-]+/g, '_') || 'video'
   const whole = firstFrame === 0 && lastFrame === frameCount - 1
-  return `${base}.${model}${whole ? '' : `.f${firstFrame}-${lastFrame}`}.pose.json`
+  return `${base}.${model}${frameStep > 1 ? `.s${frameStep}` : ''}${whole ? '' : `.f${firstFrame}-${lastFrame}`}.pose.json`
 }

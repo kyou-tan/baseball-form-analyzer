@@ -6,7 +6,7 @@ import { PoseClient, type ReadyInfo } from '../pose/poseClient'
 import { buildPoseExport, exportFileName } from '../pose/poseExport'
 import { drawSkeleton } from '../pose/skeleton'
 import { runPlayMode, runSeekMode, type FrameRecord, type RunStats } from '../video/extract'
-import { findFrameGaps, frameRange, median, nearestFrame, realTimeScale, seekTimeForFrame } from '../video/frames'
+import { findFrameGaps, frameRange, median, nearestFrame, parseFrameRanges, realTimeScale, seekTimeForFrame } from '../video/frames'
 import { readMp4Info, type Mp4Info } from '../video/mp4'
 import { checkEnvironment, renderEnvTable } from './envCheck'
 
@@ -36,7 +36,9 @@ export function mountStep1(root: HTMLElement): void {
         <label>推論 <select id="delegate"><option>GPU</option><option>CPU</option></select></label>
         <label>方式 <select id="mode"><option value="seek">シーク方式</option><option value="play">再生方式</option></select></label>
         <label>再生速度 <select id="rate"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option></select></label>
+        <label>間引き <input id="frameStep" type="number" min="1" step="1" value="1" size="3"> コマごと</label>
       </div>
+      <p class="note">間引きはシーク方式だけ。2段解析の1段目(動画全体の走査)は lite・12コマごと(撮影120fpsで実時間10fps相当)</p>
       <div class="row">
         <label>開始(ファイル時刻 秒) <input id="start" type="number" step="0.1" min="0" value="0" size="6"></label>
         <label>長さ(秒) <input id="len" type="number" step="0.5" min="0.1" value="3" size="5"></label>
@@ -52,6 +54,13 @@ export function mountStep1(root: HTMLElement): void {
         <button id="export" disabled>座標を JSON に書き出す</button>
         <span id="exportInfo" class="note">シーク方式で推定すると書き出せます(ファイル名は *.pose.json。コミットされません)</span>
       </div>
+      <details>
+        <summary>2段目: 複数の範囲を全コマ推定して、範囲ごとに保存する</summary>
+        <p class="note">コマ番号の範囲を「1400-1700, 2100-2400」のように入れる(Python の detect_events.py が出す)。モデルは上の選択を使う</p>
+        <textarea id="ranges" rows="3" cols="60"></textarea>
+        <div class="row"><button id="runRanges">範囲ごとに推定して保存</button></div>
+        <pre id="rangesLog" class="mono"></pre>
+      </details>
     </section>
 
     <section>
@@ -66,6 +75,16 @@ export function mountStep1(root: HTMLElement): void {
         <button id="next">1コマ ▶</button>
         <label>速度 <select id="viewRate"><option>0.1</option><option>0.25</option><option>0.5</option><option selected>1</option></select></label>
         <label><input type="checkbox" id="showSkeleton" checked> 骨格</label>
+      </div>
+      <div class="row">
+        <input type="range" id="seekBar" min="0" max="0" value="0" step="1" class="seekbar">
+      </div>
+      <div class="row">
+        <button id="back10">◀◀ 10コマ</button>
+        <button id="fwd10">10コマ ▶▶</button>
+        <label>コマ番号 <input id="gotoFrame" type="number" min="0" step="1" size="7"></label>
+        <button id="goto">移動</button>
+        <span class="note">キー: ← → 1コマ、Shift+← → 10コマ、Space 再生 / 停止</span>
       </div>
       <div id="frameInfo" class="mono"></div>
     </section>
@@ -205,6 +224,39 @@ export function mountStep1(root: HTMLElement): void {
     $<HTMLInputElement>('len').value = String(Math.ceil(info.video.durationSec + 1))
   })
 
+  /** 1つの範囲を推定する(画面の進み具合を更新する)。mode は seek / play */
+  async function runRange(first: number, last: number, frameStep: number, mode: string, label = '') {
+    if (!info) throw new Error('動画がありません')
+    abort = new AbortController()
+    const progress = $<HTMLProgressElement>('progress')
+    progress.value = 0
+    const tStart = performance.now()
+    const opts = {
+      video,
+      info: info.video,
+      client: client!,
+      firstFrame: first,
+      lastFrame: last,
+      frameStep,
+      playbackRate: Number($<HTMLSelectElement>('rate').value),
+      signal: abort.signal,
+      onFrame: (rec: FrameRecord, done: number, total: number) => {
+        poses.set(rec.frameIndex, rec.pose)
+        progress.value = done / total
+        const elapsed = (performance.now() - tStart) / 1000
+        const remain = done > 0 ? (elapsed / done) * (total - done) : NaN
+        $('progressText').textContent = `${label}${done} / ${total} コマ(経過 ${f(elapsed, 0)} 秒、残り約 ${f(remain, 0)} 秒)`
+      },
+    }
+    return mode === 'play' ? await runPlayMode(opts) : await runSeekMode(opts)
+  }
+
+  function readFrameStep(): number {
+    const step = Number($<HTMLInputElement>('frameStep').value)
+    if (!Number.isInteger(step) || step < 1) throw new Error('間引きは1以上の整数にしてください')
+    return step
+  }
+
   $('run').addEventListener('click', async () => {
     if (!info) return
     const runBtn = $<HTMLButtonElement>('run')
@@ -218,34 +270,15 @@ export function mountStep1(root: HTMLElement): void {
       const len = Number($<HTMLInputElement>('len').value)
       const [first, last] = frameRange(info.video.framePtsSec, start, start + len)
       if (last < first) throw new Error('範囲にコマがありません')
-      abort = new AbortController()
-      const progress = $<HTMLProgressElement>('progress')
-      progress.value = 0
-      const tStart = performance.now()
-      const opts = {
-        video,
-        info: info.video,
-        client: client!,
-        firstFrame: first,
-        lastFrame: last,
-        playbackRate: Number($<HTMLSelectElement>('rate').value),
-        signal: abort.signal,
-        onFrame: (rec: FrameRecord, done: number, total: number) => {
-          poses.set(rec.frameIndex, rec.pose)
-          progress.value = done / total
-          const elapsed = (performance.now() - tStart) / 1000
-          const remain = done > 0 ? (elapsed / done) * (total - done) : NaN
-          $('progressText').textContent = `${done} / ${total} コマ(経過 ${f(elapsed, 0)} 秒、残り約 ${f(remain, 0)} 秒)`
-        },
-      }
       const mode = $<HTMLSelectElement>('mode').value
-      const { records, stats } = mode === 'play' ? await runPlayMode(opts) : await runSeekMode(opts)
+      const frameStep = mode === 'seek' ? readFrameStep() : 1
+      const { records, stats } = await runRange(first, last, frameStep, mode)
       renderStats(stats, records)
       // 書き出しはシーク方式だけ(再生方式はコマを取りこぼすことがあるため)
       lastRun = mode === 'seek' && ready ? { ready, stats, records } : null
       $<HTMLButtonElement>('export').disabled = !lastRun
       $('exportInfo').textContent = lastRun
-        ? `#${stats.firstFrame}〜#${stats.lastFrame} を書き出せます`
+        ? `#${stats.firstFrame}〜#${stats.lastFrame}${stats.frameStep > 1 ? `(${stats.frameStep}コマごと)` : ''} を書き出せます`
         : '再生方式の結果は書き出しません(シーク方式で推定してください)'
       void showFrame(first)
     } catch (e) {
@@ -258,9 +291,10 @@ export function mountStep1(root: HTMLElement): void {
   $('abort').addEventListener('click', () => abort?.abort())
 
   // ---- 座標の書き出し(ステップ2) ----
-  $('export').addEventListener('click', async () => {
-    if (!info || !lastRun) return
-    const { ready: r, stats, records } = lastRun
+  /** 推定結果を JSON にして、開発サーバーなら exports/ に保存、それ以外はダウンロードする。結果の説明文を返す */
+  async function saveRun(run: { ready: ReadyInfo; stats: RunStats; records: FrameRecord[] }): Promise<string> {
+    if (!info) throw new Error('動画がありません')
+    const { ready: r, stats, records } = run
     const data = buildPoseExport({
       fileName,
       info,
@@ -270,17 +304,17 @@ export function mountStep1(root: HTMLElement): void {
       delegate: r.delegate,
       firstFrame: stats.firstFrame,
       lastFrame: stats.lastFrame,
+      frameStep: stats.frameStep,
       poses: records.map((rec) => rec.pose),
       missingFrames: stats.missing,
     })
-    const name = exportFileName(fileName, r.model, stats.firstFrame, stats.lastFrame, info.video.frameCount)
+    const name = exportFileName(fileName, r.model, stats.firstFrame, stats.lastFrame, info.video.frameCount, stats.frameStep)
     const json = JSON.stringify(data)
     const mb = f(json.length / 1e6, 1)
     if (__DEV_SAVE_POSE__) {
       // 開発サーバー(PC)では、リポジトリの exports/ に直接保存する
       const res = await fetch(`/__dev/save-pose?name=${encodeURIComponent(name)}`, { method: 'POST', body: json })
-      $('exportInfo').textContent = res.ok ? `保存しました: exports/${name}(${mb} MB)` : `保存に失敗しました(${res.status})`
-      return
+      return res.ok ? `保存しました: exports/${name}(${mb} MB)` : `保存に失敗しました(${res.status}): ${name}`
     }
     // それ以外(スマホなど)はファイルとしてダウンロードする
     const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }))
@@ -289,7 +323,43 @@ export function mountStep1(root: HTMLElement): void {
     a.download = name
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 10_000)
-    $('exportInfo').textContent = `ダウンロードしました: ${name}(${mb} MB)`
+    return `ダウンロードしました: ${name}(${mb} MB)`
+  }
+
+  $('export').addEventListener('click', async () => {
+    if (!lastRun) return
+    $('exportInfo').textContent = await saveRun(lastRun)
+  })
+
+  // ---- 2段目: 複数の範囲を順に全コマ推定して、範囲ごとに保存する(ステップ3) ----
+  $('runRanges').addEventListener('click', async () => {
+    if (!info) return
+    const btn = $<HTMLButtonElement>('runRanges')
+    const abortBtn = $<HTMLButtonElement>('abort')
+    const log = $('rangesLog')
+    btn.disabled = true
+    abortBtn.disabled = false
+    log.textContent = ''
+    try {
+      const ranges = parseFrameRanges($<HTMLTextAreaElement>('ranges').value, info.video.frameCount)
+      if (ranges.length === 0) throw new Error('範囲を入力してください')
+      const r = await ensureClient()
+      for (const [k, [first, last]] of ranges.entries()) {
+        const { records, stats } = await runRange(first, last, 1, 'seek', `範囲 ${k + 1}/${ranges.length}: `)
+        if (abort?.signal.aborted) {
+          log.textContent += '中止しました\n'
+          break
+        }
+        const detected = records.filter((rec) => rec.pose.landmarks).length
+        const msg = await saveRun({ ready: r, stats, records })
+        log.textContent += `#${first}〜#${last}: 人を検出 ${detected}/${stats.received} コマ、取りこぼし ${stats.missing.length}。${msg}\n`
+      }
+    } catch (e) {
+      log.textContent += `エラー: ${String(e)}\n`
+    } finally {
+      btn.disabled = false
+      abortBtn.disabled = true
+    }
   })
 
   function renderStats(s: RunStats, records: FrameRecord[]) {
@@ -299,7 +369,7 @@ export function mountStep1(root: HTMLElement): void {
     const perFrame = s.received ? s.elapsedMs / s.received : NaN
     const rows: Array<[string, string]> = [
       ['方式', s.mode === 'seek' ? 'シーク方式' : '再生方式'],
-      ['範囲', `#${s.firstFrame}〜#${s.lastFrame}(${s.expected} コマ、実時間 ${f(s.expected / (info.captureFps ?? info.video.fileFps), 2)} 秒)`],
+      ['範囲', `#${s.firstFrame}〜#${s.lastFrame}(${s.expected} コマ${s.frameStep > 1 ? `、${s.frameStep}コマごと` : ''}、実時間 ${f((s.lastFrame - s.firstFrame + 1) / (info.captureFps ?? info.video.fileFps), 2)} 秒)`],
       ['取り出せたコマ', `${s.received} / ${s.expected}`],
       ['取りこぼし', s.missing.length === 0 ? 'なし' : `${s.missing.length} コマ: ${s.missing.slice(0, 20).map((i) => '#' + i).join(', ')}${s.missing.length > 20 ? ' …' : ''}`],
       ['狙いと違うコマが表示された回数', String(s.wrongFrame)],
@@ -370,13 +440,50 @@ export function mountStep1(root: HTMLElement): void {
     const i = currentIndex()
     return pts[i] > video.currentTime && i > 0 ? i - 1 : i
   }
-  $('prev').addEventListener('click', () => void showFrame(currentShown() - 1))
-  $('next').addEventListener('click', () => void showFrame(currentShown() + 1))
-  $('play').addEventListener('click', () => {
+  const step = (d: number) => void showFrame(currentShown() + d)
+  const togglePlay = () => {
     if (video.paused) {
       video.playbackRate = Number($<HTMLSelectElement>('viewRate').value)
       void video.play()
     } else video.pause()
+  }
+  $('prev').addEventListener('click', () => step(-1))
+  $('next').addEventListener('click', () => step(1))
+  $('back10').addEventListener('click', () => step(-10))
+  $('fwd10').addEventListener('click', () => step(10))
+  $('play').addEventListener('click', togglePlay)
+
+  // 正解データ(各球のコマ番号)を手で付けるための移動手段(ステップ3)
+  const seekBar = $<HTMLInputElement>('seekBar')
+  const gotoInput = $<HTMLInputElement>('gotoFrame')
+  video.addEventListener('loadedmetadata', () => {
+    seekBar.max = String(info ? info.video.frameCount - 1 : 0)
+    seekBar.value = '0'
+  })
+  video.addEventListener('timeupdate', () => {
+    if (document.activeElement !== seekBar) seekBar.value = String(currentShown())
+  })
+  seekBar.addEventListener('input', () => void showFrame(Number(seekBar.value)))
+  const goto = () => {
+    const i = Number(gotoInput.value)
+    if (gotoInput.value !== '' && Number.isInteger(i)) void showFrame(i)
+  }
+  $('goto').addEventListener('click', goto)
+  gotoInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') goto()
+  })
+  document.addEventListener('keydown', (e) => {
+    const target = e.target as HTMLElement | null
+    // 入力欄・選択欄で打っているときは横取りしない(スライダーは矢印キーで動かせるので対象にする)
+    if (target && (target.tagName === 'SELECT' || target.tagName === 'TEXTAREA' || (target.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'range'))) return
+    if (!info) return
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault()
+      step((e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1))
+    } else if (e.key === ' ') {
+      e.preventDefault()
+      togglePlay()
+    }
   })
   $('showSkeleton').addEventListener('change', () => draw(video.currentTime))
 }

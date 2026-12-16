@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { findFrameGaps, frameIndexAt, frameRange, median, nearestFrame, realTimeScale, seekTimeForFrame } from './frames'
+import { findFrameGaps, frameIndexAt, frameRange, median, nearestFrame, parseFrameRanges, realTimeScale, seekTimeForFrame, steppedFrames } from './frames'
 
 const pts = [0.0369, 0.0702, 0.1034, 0.1367]
 
@@ -62,5 +62,42 @@ describe('frameRange', () => {
   })
   it('空の範囲', () => {
     expect(frameRange(pts, 0.08, 0.09)).toEqual([2, 1])
+  })
+})
+
+describe('steppedFrames', () => {
+  it('step ごとに選ぶ(先頭を含む)', () => {
+    expect(steppedFrames(0, 25, 12)).toEqual([0, 12, 24])
+    expect(steppedFrames(5, 7, 1)).toEqual([5, 6, 7])
+  })
+  it('末尾が step の位置なら含む', () => {
+    expect(steppedFrames(0, 24, 12)).toEqual([0, 12, 24])
+  })
+  it('空の範囲は空', () => {
+    expect(steppedFrames(5, 4, 1)).toEqual([])
+  })
+  it('step が 1 未満・整数でなければエラー', () => {
+    expect(() => steppedFrames(0, 10, 0)).toThrow()
+    expect(() => steppedFrames(0, 10, 1.5)).toThrow()
+  })
+})
+
+describe('parseFrameRanges', () => {
+  it('カンマ・空白・改行で区切った範囲を読む', () => {
+    expect(parseFrameRanges('1400-1700, 2100-2400\n#3000〜#3100', 5000)).toEqual([
+      [1400, 1700],
+      [2100, 2400],
+      [3000, 3100],
+    ])
+  })
+  it('動画の外は切り詰める', () => {
+    expect(parseFrameRanges('4900-5100', 4984)).toEqual([[4900, 4983]])
+  })
+  it('読めない・空の範囲はエラー', () => {
+    expect(() => parseFrameRanges('abc', 100)).toThrow()
+    expect(() => parseFrameRanges('50-40', 100)).toThrow()
+  })
+  it('空文字は空のリスト', () => {
+    expect(parseFrameRanges('  ', 100)).toEqual([])
   })
 })

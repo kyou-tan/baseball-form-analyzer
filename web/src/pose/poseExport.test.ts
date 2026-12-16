@@ -87,6 +87,7 @@ describe('buildPoseExport', () => {
   it('表示サイズ・範囲・取りこぼし・モデルを記録する', () => {
     expect(ex.source.display_width).toBe(1920)
     expect(ex.range).toEqual({ first_frame: 2, last_frame: 5 })
+    expect(ex.frame_step).toBe(1)
     expect(ex.missing_frames).toEqual([4])
     expect(ex.pose.model).toBe('lite')
     expect(ex.version).toBe(1)
@@ -105,6 +106,10 @@ describe('exportFileName', () => {
   })
   it('ファイル名に使えない文字は _ にする', () => {
     expect(exportFileName('my video (1).MP4', 'full', 0, 9, 10)).toBe('my_video_1_.full.pose.json')
+  })
+  it('間引いたら .s<コマ数> を付ける', () => {
+    expect(exportFileName('889.mp4', 'lite', 0, 4983, 4984, 12)).toBe('889.lite.s12.pose.json')
+    expect(exportFileName('889.mp4', 'lite', 100, 200, 4984, 6)).toBe('889.lite.s6.f100-200.pose.json')
   })
   it('.gitignore の *.pose.json に当たる', () => {
     expect(exportFileName('a.mp4', 'lite', 0, 1, 5)).toMatch(/\.pose\.json$/)

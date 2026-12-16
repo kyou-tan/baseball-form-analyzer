@@ -76,3 +76,7 @@ progress {
 button {
   padding: 0.3rem 0.7rem;
 }
+
+.seekbar {
+  width: 100%;
+}

@@ -199,3 +199,21 @@ def test_parse_pose_rejects_other_format():
     d["format"] = "x"
     with pytest.raises(ValueError):
         parse_pose(d)
+
+
+def test_parse_pose_with_frame_step():
+    """間引いたファイル(2段解析の1段目)は、間引いたコマだけの配列にする"""
+    d = fake_export()
+    d["range"] = {"first_frame": 10, "last_frame": 35}
+    d["frame_step"] = 12
+    d["missing_frames"] = [34]
+    lm = d["frames"][0]["lm"]
+    d["frames"] = [
+        {"i": 10, "t_file": 1.0, "t_real": 0.25, "lm": lm, "world": lm, "infer_ms": 1},
+        {"i": 22, "t_file": 2.2, "t_real": 0.55, "lm": lm, "world": lm, "infer_ms": 1},
+        {"i": 23, "t_file": 2.3, "t_real": 0.575, "lm": lm, "world": lm, "infer_ms": 1},  # 格子にないコマは無視
+    ]
+    p = parse_pose(d)
+    assert list(p.frame) == [10, 22, 34] and p.frame_step == 12
+    assert list(p.detected) == [True, True, False]
+    assert p.t_file[2] == pytest.approx(2.2 + 12 / 30)  # 末尾の取りこぼしはファイル上の fps で延ばす

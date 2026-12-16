@@ -10,7 +10,7 @@
 import { CONFIG } from '../analysis/config'
 import type { PoseClient } from '../pose/poseClient'
 import type { PoseFrame } from '../pose/messages'
-import { nearestFrame, seekTimeForFrame } from './frames'
+import { nearestFrame, seekTimeForFrame, steppedFrames } from './frames'
 import type { Mp4VideoInfo } from './mp4'
 
 export interface FrameRecord {
@@ -27,6 +27,8 @@ export interface RunStats {
   mode: 'seek' | 'play'
   firstFrame: number
   lastFrame: number
+  /** 何コマごとに推定したか(1 = 全コマ) */
+  frameStep: number
   expected: number
   received: number
   /** 範囲内で取り出せなかったコマの番号 */
@@ -49,6 +51,8 @@ export interface RunOptions {
   client: PoseClient
   firstFrame: number
   lastFrame: number
+  /** シーク方式で何コマごとに推定するか(1 = 全コマ。2段解析の1段目で間引く) */
+  frameStep?: number
   /** 再生方式の再生速度 */
   playbackRate?: number
   signal?: AbortSignal
@@ -93,8 +97,9 @@ function summarize(
   extra: { wrongFrame: number; noMediaTime: number; pauses: number; elapsedMs: number },
 ): RunStats {
   const got = new Set(records.map((r) => r.frameIndex))
-  const missing: number[] = []
-  for (let i = o.firstFrame; i <= o.lastFrame; i++) if (!got.has(i)) missing.push(i)
+  const step = mode === 'seek' ? (o.frameStep ?? 1) : 1
+  const targets = steppedFrames(o.firstFrame, o.lastFrame, step)
+  const missing = targets.filter((i) => !got.has(i))
   const errs = records.filter((r) => r.errorSec !== null).map((r) => Math.abs(r.errorSec!) * 1000)
   const infer = records.map((r) => r.pose.inferMs)
   const mean = (a: number[]) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : NaN)
@@ -102,8 +107,9 @@ function summarize(
     mode,
     firstFrame: o.firstFrame,
     lastFrame: o.lastFrame,
-    expected: o.lastFrame - o.firstFrame + 1,
-    received: got.size,
+    frameStep: step,
+    expected: targets.length,
+    received: targets.filter((i) => got.has(i)).length,
     missing,
     maxAbsErrorMs: errs.length ? Math.max(...errs) : NaN,
     meanAbsErrorMs: mean(errs),
@@ -123,9 +129,10 @@ export async function runSeekMode(o: RunOptions): Promise<{ records: FrameRecord
   const inflight: Array<Promise<void>> = []
   let wrongFrame = 0
   let noMediaTime = 0
-  const total = o.lastFrame - o.firstFrame + 1
+  const targets = steppedFrames(o.firstFrame, o.lastFrame, o.frameStep ?? 1)
+  const total = targets.length
 
-  for (let i = o.firstFrame; i <= o.lastFrame; i++) {
+  for (const i of targets) {
     if (o.signal?.aborted) break
     const target = seekTimeForFrame(pts, info.frameDurSec, i)
     const frameShown = nextVideoFrame(video, CONFIG.video.seekTimeoutMs)

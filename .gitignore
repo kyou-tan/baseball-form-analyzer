@@ -13,6 +13,9 @@ exports/
 *.analysis.json
 # Python で描いたグラフ(個人の動作データ)
 prep/out/
+# 正解データ(利用者が手で付けた各球のコマ番号。個人の動作データ)
+prep/data/truth/*
+!prep/data/truth/README.md
 
 # OBP の元データ(CC BY-NC-SA 4.0。再配布しない)
 prep/data/raw/*

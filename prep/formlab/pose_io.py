@@ -2,6 +2,7 @@
 
 JSON の形は web/src/pose/poseExport.ts を参照。ここでは:
   - 範囲内のすべてのコマを連続した配列にする(取りこぼし・人なしのコマは NaN)
+    間引いて推定したファイル(frame_step > 1、2段解析の1段目)は、間引いたコマだけの配列にする
   - x, y を 0〜1 からピクセルに直す(16:9 の縦横比で角度が歪まないように)。y は画像と同じ下が正
 """
 
@@ -25,13 +26,14 @@ L_HIP, R_HIP = 23, 24
 L_KNEE, R_KNEE = 25, 26
 L_ANKLE, R_ANKLE = 27, 28
 L_HEEL, R_HEEL = 29, 30
+L_FOOT_INDEX, R_FOOT_INDEX = 31, 32  # つま先
 
 
 @dataclass
 class PoseData:
     """1本の動画の推定結果。n はコマ数(範囲の先頭〜末尾、取りこぼしも含む)。"""
 
-    frame: np.ndarray  # (n,) コマ番号
+    frame: np.ndarray  # (n,) コマ番号(間引いたときは frame_step おき)
     t_file: np.ndarray  # (n,) ファイル上の時刻(秒)。取りこぼしは補間した値
     t_real: np.ndarray  # (n,) 実時間(秒)
     xy: np.ndarray  # (n, 33, 2) ピクセル座標。y は下が正。人なし・取りこぼしは NaN
@@ -46,6 +48,10 @@ class PoseData:
     @property
     def n(self) -> int:
         return len(self.frame)
+
+    @property
+    def frame_step(self) -> int:
+        return int(self.meta.get("frame_step", 1))
 
     @property
     def fps_real(self) -> float:
@@ -63,17 +69,20 @@ def parse_pose(data: dict) -> PoseData:
     w, h = int(src["display_width"]), int(src["display_height"])
     scale = float(src["real_time_scale"])
     first, last = int(data["range"]["first_frame"]), int(data["range"]["last_frame"])
-    n = last - first + 1
+    step = int(data.get("frame_step", 1))  # 無い(ステップ2までのファイル)なら全コマ
+    if step < 1:
+        raise ValueError(f"frame_step が不正です: {step}")
+    frame = np.arange(first, last + 1, step)
+    n = len(frame)
     if n <= 0:
         raise ValueError("範囲にコマがありません")
 
-    frame = np.arange(first, last + 1)
     t_file = np.full(n, np.nan)
     lm = np.full((n, N_POINTS, 4), np.nan)
     world = np.full((n, N_POINTS, 4), np.nan)
     for fr in data["frames"]:
-        k = int(fr["i"]) - first
-        if not 0 <= k < n:
+        k, rem = divmod(int(fr["i"]) - first, step)
+        if rem or not 0 <= k < n:
             continue
         t_file[k] = fr["t_file"]
         if fr["lm"] is not None:
@@ -86,7 +95,14 @@ def parse_pose(data: dict) -> PoseData:
     if not known.any():
         raise ValueError("コマがありません")
     if not known.all():
-        t_file = np.interp(frame, frame[known], t_file[known])
+        kf, kt = frame[known], t_file[known]
+        filled = np.interp(frame, kf, kt)
+        # 範囲の外側(先頭・末尾の取りこぼし)は、ファイル上の fps で延ばす(同じ時刻が続かないように)
+        fps = float(src.get("file_fps") or 30.0)
+        before, after = frame < kf[0], frame > kf[-1]
+        filled[before] = kt[0] - (kf[0] - frame[before]) / fps
+        filled[after] = kt[-1] + (frame[after] - kf[-1]) / fps
+        t_file = filled
 
     detected = ~np.isnan(lm[:, 0, 0])
     xy = lm[:, :, :2] * np.array([w, h], dtype=float)

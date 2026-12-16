@@ -83,3 +83,31 @@ export function frameRange(pts: ArrayLike<number>, startSec: number, endSec: num
   const last = frameIndexAt(pts, endSec)
   return [first, Math.max(first - 1, last)]
 }
+
+/**
+ * first〜last から step コマごとに選んだコマ番号(first を含む。last は step の倍数の位置なら含む)。
+ * 2段解析の1段目(間引いた走査)で使う。step は 1 以上の整数
+ */
+export function steppedFrames(first: number, last: number, step: number): number[] {
+  if (!Number.isInteger(step) || step < 1) throw new Error(`間引きは1以上の整数にしてください: ${step}`)
+  const out: number[] = []
+  for (let i = first; i <= last; i += step) out.push(i)
+  return out
+}
+
+/**
+ * "1400-1700, 2100-2400" のような範囲のリストを読む(コマ番号、両端を含む)。
+ * 区切りはカンマ・空白・改行。0〜frameCount-1 に切り詰める。読めない部分があれば Error
+ */
+export function parseFrameRanges(text: string, frameCount: number): Array<[number, number]> {
+  const out: Array<[number, number]> = []
+  for (const tok of text.split(/[\s,、]+/).filter(Boolean)) {
+    const m = /^#?(\d+)\s*[-〜~]\s*#?(\d+)$/.exec(tok)
+    if (!m) throw new Error(`範囲として読めません: ${tok}`)
+    const a = Math.max(0, Number(m[1]))
+    const b = Math.min(frameCount - 1, Number(m[2]))
+    if (b < a) throw new Error(`範囲が空です: ${tok}`)
+    out.push([a, b])
+  }
+  return out
+}

@@ -50,24 +50,48 @@ class Analysis:
     series_smooth: dict
 
 
-def analyze(pose: PoseData, cfg: dict, start_sec: float | None = None, end_sec: float | None = None, direction: int | None = None) -> Analysis:
-    """範囲 [start_sec, end_sec](実時間)を、平滑化 → スケール → 正規化 → 角度まで計算する。"""
+def analyze(
+    pose: PoseData,
+    cfg: dict,
+    start_sec: float | None = None,
+    end_sec: float | None = None,
+    direction: int | None = None,
+    plant_frame: int | None = None,
+) -> Analysis:
+    """範囲 [start_sec, end_sec](実時間)を、平滑化 → スケール → 正規化 → 角度まで計算する。
+
+    plant_frame(足着地のコマ番号。detect_keyframes の結果など)を渡すと設計書どおりにする:
+      スケール = 範囲の始め(1球の開始直後の構え)〜足着地の間で最も静かな区間の体幹長
+      向き     = 範囲の始め(構え)→ 足着地 の両腰の中点の移動方向
+    渡さないときは簡易版(スケールは範囲全体で探し、向きは範囲の最初と最後で決める)。
+    """
     t_all = pose.t_real
     i0 = 0 if start_sec is None else int(np.searchsorted(t_all, start_sec))
     i1 = pose.n if end_sec is None else int(np.searchsorted(t_all, end_sec, side="right"))
     sl = slice(i0, i1)
     t = t_all[sl]
+    frame = pose.frame[sl]
     xy, vis = pose.xy[sl], pose.vis[sl]
     raw_px = clean_points(xy, vis, t, cfg, smooth=False)
     smooth_px = clean_points(xy, vis, t, cfg, smooth=True)
-    scale, win = body_scale(smooth_px, t, cfg["scale_window_sec"])
+    plant = None
+    if plant_frame is not None:
+        plant = int(np.searchsorted(frame, plant_frame))
+        if not (0 < plant < len(frame)) or frame[plant] != plant_frame:
+            raise ValueError(f"足着地 #{plant_frame} が範囲 #{frame[0]}〜#{frame[-1]} の中にありません")
+    scale, win = body_scale(smooth_px, t, cfg["scale_window_sec"], 0, plant)
     if direction is None:
-        # 範囲の最初と最後で腰が動いた向き(足着地の検出はステップ3。それまでの簡易版)
         valid = np.flatnonzero(~np.isnan(smooth_px[:, L_HIP, 0]) & ~np.isnan(smooth_px[:, R_HIP, 0]))
-        direction = facing_direction(smooth_px, valid[0], valid[-1])
+        if plant is None:
+            direction = facing_direction(smooth_px, valid[0], valid[-1])
+        else:
+            before = valid[valid <= plant]
+            if len(before) < 2:
+                raise ValueError("足着地より前に腰の位置がありません")
+            direction = facing_direction(smooth_px, before[0], before[-1])
     raw = normalize(raw_px, scale, direction)
     smooth = normalize(smooth_px, scale, direction)
-    return Analysis(pose, sl, t, pose.frame[sl], scale, win, direction, raw, smooth, angle_series(raw), angle_series(smooth))
+    return Analysis(pose, sl, t, frame, scale, win, direction, raw, smooth, angle_series(raw), angle_series(smooth))
 
 
 def summary(a: Analysis, vis_min: float) -> dict:
