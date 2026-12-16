@@ -3,7 +3,7 @@
 
 import { appCached, downloadModels, modelsCached, offlineSupported } from '../pwa/offline'
 import { deleteAnalysis, listAnalyses, type AnalysisHead } from '../storage/db'
-import { speedTrend } from '../storage/history'
+import { shotAt, speedTrend } from '../storage/history'
 import type { AppCtx, View } from './app'
 import { $, esc, fitCanvas, fmt } from './common'
 import { validateProfile } from './profile'
@@ -126,12 +126,12 @@ export function mountHome(root: HTMLElement, ctx: AppCtx): View {
 
   // ---- 過去の解析 ----
   async function renderList() {
-    const heads = (await listAnalyses()).sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))
+    const heads = (await listAnalyses()).sort((a, b) => shotAt(b).localeCompare(shotAt(a)))
     if (left) return
     renderTrend(heads)
     if (!heads.length) return void ($(root, '#list').textContent = 'まだありません。解析すると、ここに残ります。')
     $(root, '#list').innerHTML = `<div class="scroll"><table class="kv list"><tr><th>撮影日時</th><th></th><th>動画</th><th>球</th><th>球速km/h</th><th>メモ</th></tr>
-      ${heads.map((h) => `<tr><td>${esc(dateText(h.recordedAt))}</td><td class="actions"><button data-open="${h.id}">開く</button> <button data-delete="${h.id}">削除</button></td><td>${esc(h.videoFileName)}</td>
+      ${heads.map((h) => `<tr><td>${esc(dateText(shotAt(h)))}${h.recordedAt ? '' : '<br><span class="note">書き出した日時</span>'}</td><td class="actions"><button data-open="${h.id}">開く</button> <button data-delete="${h.id}">削除</button></td><td>${esc(h.videoFileName)}</td>
         <td>${h.repCount}${h.pending ? `<span class="tag warn">途中(残り ${h.pending})</span>` : ''}</td>
         <td>${h.speedKmh === null ? '' : fmt(h.speedKmh, 1)}</td><td>${esc(h.memo)}</td></tr>`).join('')}</table></div>`
     for (const b of root.querySelectorAll<HTMLButtonElement>('[data-open]')) {

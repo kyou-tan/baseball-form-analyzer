@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AnalysisHead } from './db'
-import { findByVideo, remainingRanges, speedTrend } from './history'
+import { findByVideo, findImported, remainingRanges, shotAt, speedTrend } from './history'
 
 const head = (o: Partial<AnalysisHead>): AnalysisHead => ({
   id: 'x',
@@ -43,6 +43,24 @@ describe('findByVideo', () => {
   })
 })
 
+describe('findImported', () => {
+  const heads = [head({ id: 'a', createdAt: '2026-12-01T10:00:00Z' }), head({ id: 'b', createdAt: '2026-12-02T10:00:00Z' })]
+  it('動画の名前と書き出した日時が同じもの', () => {
+    expect(findImported(heads, 'a.mp4', '2026-12-02T10:00:00Z')?.id).toBe('b')
+  })
+  it('日時か名前が違えば null', () => {
+    expect(findImported(heads, 'a.mp4', '2026-12-03T10:00:00Z')).toBeNull()
+    expect(findImported(heads, 'b.mp4', '2026-12-01T10:00:00Z')).toBeNull()
+  })
+})
+
+describe('shotAt', () => {
+  it('撮影日時が分からなければ作成日時', () => {
+    expect(shotAt(head({ recordedAt: null, createdAt: '2026-11-30T00:00:00Z' }))).toBe('2026-11-30T00:00:00Z')
+    expect(shotAt(head({ recordedAt: '2026-12-05T00:00:00Z' }))).toBe('2026-12-05T00:00:00Z')
+  })
+})
+
 describe('speedTrend', () => {
   it('球速を入力した分だけ、撮った日の古い順', () => {
     const r = speedTrend([
@@ -51,5 +69,12 @@ describe('speedTrend', () => {
       head({ recordedAt: '2026-12-01T00:00:00Z', speedKmh: 95 }),
     ])
     expect(r.map((p) => p.speedKmh)).toEqual([95, 100])
+  })
+  it('撮影日時が分からない解析は作成日時の位置に並ぶ', () => {
+    const r = speedTrend([
+      head({ recordedAt: '2026-12-03T00:00:00Z', speedKmh: 100 }),
+      head({ recordedAt: null, createdAt: '2026-12-02T00:00:00Z', speedKmh: 98 }),
+    ])
+    expect(r.map((p) => p.speedKmh)).toEqual([98, 100])
   })
 })

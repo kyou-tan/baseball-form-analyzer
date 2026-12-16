@@ -13,8 +13,8 @@ export interface AnalysisHead {
   id: string
   createdAt: string
   updatedAt: string
-  /** 動画を撮った日時(動画ファイルの更新日時)。一覧と球速の推移に使う */
-  recordedAt: string
+  /** 動画を撮った日時(動画ファイルの更新日時)。一覧と球速の推移に使う。動画をまだ選んでいない読み込みは null */
+  recordedAt: string | null
   motion: 'pitching'
   videoFileName: string
   /** 動画のコマ数。動画を選び直したときに同じ動画かを確かめる */

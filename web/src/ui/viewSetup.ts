@@ -6,7 +6,7 @@ import { loadReferenceSet } from '../analysis/references'
 import type { PoseExport } from '../pose/poseExport'
 import { parseAnalysisFile } from '../storage/analysisFile'
 import { listAnalyses } from '../storage/db'
-import { findByVideo } from '../storage/history'
+import { findByVideo, findImported } from '../storage/history'
 import { readMp4Info } from '../video/mp4'
 import type { AppCtx, View } from './app'
 import { $, esc, fmt } from './common'
@@ -174,6 +174,13 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
       if (analysis) {
         const f = parseAnalysisFile(analysis)
         if (s.file && s.file.name !== f.video_file_name) ctx.resetSession()
+        // 同じファイルを前に読み込んでいれば、新しく保存せず、保存したもの(直した分を含む)を開く
+        const same = findImported(await listAnalyses(), f.video_file_name, f.created_at)
+        if (same) {
+          await openSaved(s, same.id)
+          ctx.go('analyze')
+          return
+        }
         applyAnalysisFile(s, f)
       } else applyPoseFiles(s, datas.filter((d) => d.format === 'baseball-form-analyzer/pose') as PoseExport[])
       if (s.reps.length) saveAll(s)

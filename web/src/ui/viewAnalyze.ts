@@ -350,7 +350,23 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
   }
 
   $(root, '#abort').addEventListener('click', () => abort?.abort())
-  $(root, '#rerun').addEventListener('click', () => void runAll())
+  // 球があるときは2回目の押下でやり直す。保存した球と手で直したキーフレームが消えることを1回目で知らせる
+  const rerun = $<HTMLButtonElement>(root, '#rerun')
+  const resetRerun = () => {
+    delete rerun.dataset.confirm
+    rerun.textContent = '最初から解析し直す'
+    rerun.classList.remove('err')
+  }
+  rerun.addEventListener('click', () => {
+    if (s.reps.length && !rerun.dataset.confirm) {
+      rerun.dataset.confirm = '1'
+      rerun.textContent = '本当にやり直す(この解析の球と手修正が消えます)'
+      rerun.classList.add('err')
+      return
+    }
+    resetRerun()
+    void runAll()
+  })
   $(root, '#resumeBtn').addEventListener('click', () => void runAll(true))
   $<HTMLInputElement>(root, '#pickVideo').addEventListener('change', async (e) => {
     const file = (e.target as HTMLInputElement).files?.[0]

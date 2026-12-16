@@ -313,10 +313,10 @@ docs/progress.md を読んで、ステップNを始めます。
 │  │  ├─ video/           コマの取り出し
 │  │  ├─ pose/            MediaPipe(Web Worker)
 │  │  ├─ analysis/        平滑化・正規化・特徴量・検出・DTW・比較
+│  │  ├─ motions/         動作定義JSON(2026-12-17 public/ から移動。decisions.md)
 │  │  ├─ storage/         IndexedDB
 │  │  └─ ui/              4画面
 │  └─ public/
-│     ├─ motions/         動作定義JSON
 │     └─ references/      OBP由来JSON + LICENSE(CC BY-NC-SA 4.0)
 └─ prep/                  Python(OBP前処理・分析ノートブック)
    └─ data/raw/           OBPの元データ(コミットしない)
@@ -401,7 +401,7 @@ d = \sqrt{\left(\frac{h - h_0}{\sigma_h}\right)^2 + \left(\frac{w - w_0}{\sigma_
 // web/public/references/pitching/correlations.json
 { "front_knee_angle@foot_plant": { "r": 0.31, "n": 100 } }
 
-// web/public/motions/pitching.json
+// web/src/motions/pitching.json
 { "keyframes": ["peak_knee_height", "foot_plant", "ball_release"],
   "features": [{ "id": "front_knee_angle", "type": "angle", "points": [23, 25, 27],
                  "at": "foot_plant", "mode": "numeric" }] }

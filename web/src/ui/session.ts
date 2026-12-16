@@ -116,7 +116,8 @@ export function applyAnalysisFile(s: Session, f: AnalysisFile): void {
   // 別の解析として保存する。1段目は動画全体を範囲にしているので、コマ数が分かる
   s.id = null
   s.createdAt = f.created_at ?? null
-  s.recordedAt = f.created_at ?? null
+  // 撮影日時はファイルにないので、動画を選んだときに決める
+  s.recordedAt = null
   s.frameCount = f.stage1 ? f.stage1.range.last_frame + 1 : null
   s.plan = []
   s.segments = []
@@ -147,7 +148,7 @@ function headOf(s: Session): AnalysisHead {
     id: s.id!,
     createdAt: s.createdAt ?? now,
     updatedAt: now,
-    recordedAt: s.recordedAt ?? s.createdAt ?? now,
+    recordedAt: s.recordedAt,
     motion: 'pitching',
     videoFileName: s.fileName,
     frameCount: s.frameCount,

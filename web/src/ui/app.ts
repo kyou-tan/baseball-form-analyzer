@@ -6,7 +6,7 @@ import { nearestFrame, seekTimeForFrame } from '../video/frames'
 import { readMp4Info } from '../video/mp4'
 import { $, persist } from './common'
 import { loadProfile, saveProfile, type Profile } from './profile'
-import { newSession, type Session } from './session'
+import { newSession, saveHead, type Session } from './session'
 import { mountAnalyze } from './viewAnalyze'
 import { mountCompare } from './viewCompare'
 import { mountHome } from './viewHome'
@@ -115,9 +115,12 @@ export function mountApp(root: HTMLElement): void {
       if (s.frameCount !== null && info.video.frameCount !== s.frameCount) {
         throw new Error(`開いている解析(${s.fileName}、${s.frameCount} コマ)と違う動画です(${info.video.frameCount} コマ)`)
       }
+      // 読み込んだ解析は、動画を選んだときにコマ数と撮影日時が決まるので保存し直す
+      const learned = s.frameCount === null || s.recordedAt === null
       s.info = info
       s.frameCount = info.video.frameCount
       s.recordedAt ??= new Date(file.lastModified).toISOString()
+      if (s.id && learned) saveHead(s)
       if (s.videoUrl) URL.revokeObjectURL(s.videoUrl)
       s.file = file
       s.videoUrl = URL.createObjectURL(file)

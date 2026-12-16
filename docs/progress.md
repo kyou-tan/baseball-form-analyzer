@@ -3,8 +3,8 @@
 セッションの終わりにClaudeが更新し、次のセッションの最初に読む。
 
 ## 現在
-- 現在のステップ: **7(PWA化と公開)公開済み**(2026-12-17、https://kyou-tan.github.io/baseball-form-analyzer/)。残りはスマホでの確認
-- このステップの推奨モデル: sonnet。終わったら Opus でレビュー
+- 現在のステップ: **7(PWA化と公開)完了**(2026-12-17。公開 URL https://kyou-tan.github.io/baseball-form-analyzer/)。Opus でのレビュー済み
+- 次は **ステップ8(打撃対応)**。推奨モデルは opus(インパクト推定)→ sonnet(設定・データ追加)
 
 ## 終わった作業
 - 要件定義・設計書の確定(docs/requirements.md)
@@ -101,7 +101,7 @@
 
 - ステップ6の実装(2026-12-16):
   - TS への移植(`web/src/analysis/`): `stats`・`points`・`poseData`(書き出し形式の読み込み、実時間)・`smoothing`(Butterworth filtfilt)・`normalize`・`angles`・`segment`(1球の分割)・`keyframes`・`features`・`rep`(1球の解析・揺れの判定)・`compare`(体格の距離・お手本の平均と幅・比較・優先順位・平均骨格・時間合わせ・区間の差)・`references`(お手本の読み込みと選択)。DTW は移していない
-  - 特徴量などの定義: `web/public/motions/pitching.json`
+  - 特徴量などの定義: `web/public/motions/pitching.json`(ステップ7で `web/src/motions/` に移した)
   - 突き合わせ: `prep/export_crosscheck.py` が Python の結果を `exports/crosscheck/expected.json` に書き出し、`web/src/analysis/crosscheck.test.ts` が TS の結果と比べる(期待値と2段目の JSON がないときは飛ばす)
   - 画面(`web/src/ui/`): `app.ts`(タブ・出典とライセンスの表示)、`viewSetup.ts`(動作の種類、身長・体重、お手本の候補と除外、撮り方、動画の選択、解析結果の読み込み)、`viewAnalyze.ts`(2段解析の実行と進み具合、球の一覧、キーフレームのコマ送り修正、除外、範囲を手で足す、書き出し)、`viewCompare.ts`(同期再生 重ねる/並べる・速度・コマ送り・球の切り替え、まず見るべき点、再現性の課題、全指標、球ごとの値・揺れ、区間ごとの角度の差、角度のグラフ、球速・メモ)、`draw.ts`・`profile.ts`・`session.ts`・`common.ts`、`web/src/pose/pipeline.ts`、`web/src/storage/analysisFile.ts`
   - `main.ts`: `#/dev` は検証画面、それ以外はアプリ本体
@@ -131,18 +131,19 @@
   - 同じ動画を選び直すと保存した解析が案内される。球速の入力がホームのグラフに出る。削除で球のデータも消える
   - 新しい版の案内と更新で、保存したデータが残る
   - テスト Web 86件、`npm run build` 成功(pytest は今回 Python を変えていないので実行していない)
-  - 未確認: 画面が隠れたときの一時停止と再開、Wake Lock、スマホへのインストール
 - 公開(2026-12-17、利用者の承認): Pages を GitHub Actions 方式で有効にして push。Actions のテスト・ビルド・公開が成功
   - 公開 URL を画面なしの PC の Chrome(一時プロファイル)で確認: Service Worker が有効、114ファイルを保存、オフラインで読み込み直してお手本100人分を読めた
   - Claude アプリ内ブラウザでは、公開 URL の Service Worker の登録だけ失敗した(sw.js は 200 で配信。localhost では成功。原因は未確認)
 
+- ステップ7の確認結果(スマホ、2026-12-17): 利用者が AQUOS sense10 の Chrome で、公開 URL のホーム画面への追加、モデルの保存後の機内モードでの解析 → 比較、解析中に別のアプリへ切り替えて戻ると続きから進むこと、解析中に画面が消えないことを確認して「問題なし」と報告
+
+- ステップ7のレビュー(2026-12-17、Opus): 完了条件は満たしている。テスト Web 86件・pytest 98件。「新しく比較する」で動画を閉じて選び直したあとも、比較の再生で骨格が描き直されることを確認。見つけた4点を直した(decisions.md): ①「最初から解析し直す」が保存した解析を確認なしで上書きする → 2回押し ②同じ書き出しファイルを2回読み込むと履歴が2件になる → 保存したものを開く ③読み込んだ解析の撮影日時が書き出した日時のままになる → 動画を選ぶまで null、選んだら保存し直す ④設計書の動作定義の置き場所が古い。直したあとテスト Web 90件、PC のアプリ内ブラウザ(開発サーバー)で①〜③を確認。IndexedDB 部分の単体テストは依存の追加が要るので入れていない(ブラウザでの確認のみ)
+
 ## 残りの作業(現在のステップ)
-- AQUOS sense10 で確認: ホーム画面への追加、「モデルを保存する」の後に機内モードで解析 → 比較、解析中にバックグラウンドに回して戻る、画面が消えないこと
+- なし
 
 ## 次にやること
-- 上の残りの作業(スマホ確認)
-- ステップ7のレビューを Opus で行う
-- ステップ8(打撃対応)は `/clear` か新しいセッションで、`/model opus` で始める(インパクト推定。設定・データの追加は sonnet)
+- ステップ8(打撃対応)は `/clear` か新しいセッションで、`/model opus` で始める。打撃の OBP データ(`hitting_landmarks.zip` 66MB)のダウンロードは利用者の承認を得る
 - 突き合わせの期待値を作り直すとき(prep フォルダで): `.venv\Scripts\python export_crosscheck.py`(2段目の JSON が `exports/` に必要)
 - 比較を確かめ直すとき(prep フォルダで。身長・体重は自分の値): `.venv\Scripts\python compare_reps.py --height-cm <身長cm> --mass-kg <体重kg> "..\exports\889.heavy.f*.pose.json" --plots`
 - 平滑化の比較: `.venv\Scripts\python tune_smoothing.py`(OBP の元データと 889/890 の2段目の JSON が必要)
@@ -163,7 +164,7 @@
 - [解決 2026-12-16] 時間合わせはキーフレームだけ(DTW は使わない)。同期再生もキーフレームの区分線形で作った。DTW を試し直すなら `config.py` の `compare.align = "dtw"`(TS には未移植)
 - [未確認] MediaPipe(tasks-vision)の VIDEO モードに内部の平滑化があるか。生の座標が滑らかで、同じ値が続くところがある(889)
 - [解決 2026-12-16] OBP の出典とライセンス(CC BY-NC-SA 4.0)をアプリの画面の下に表示した(LICENSE・README へのリンクつき)
-- [ステップ7で対応・スマホ未確認] スマホでバックグラウンドに回ると解析がやり直しになる(タブが止まる・破棄されて読み込み直しになり、メモリにある結果が消える)。球ごとに IndexedDB に保存して続きから再開する、解析中は Wake Lock で画面を消さない(HTTPS が必要なので公開後)で対応する
+- [解決 2026-12-17] スマホでバックグラウンドに回ると解析がやり直しになる(タブが止まる・破棄されて読み込み直しになり、メモリにある結果が消える)。球ごとに IndexedDB に保存して続きから再開する、解析中は Wake Lock で画面を消さない(HTTPS が必要なので公開後)で対応する
 - [未解決] スマホの解析時間が目標を超えた(901 で2段目 65秒/514コマ、PC の約3倍。目標 1球30秒以内)。候補: 2段目のモデルを heavy → full にする(ステップ3で lite は基準外だった。full は未検証)、2段目の範囲を狭める(今は1段目の区間の 2.0秒前〜0.5秒後)。どれも精度と引き換えなので、検証してから利用者に確認する
 - [解決 2026-12-17] お手本データ(`references.ts` の読み込み)は、一度失敗すると失敗した Promise をキャッシュしたままになり、ページを読み込み直すまで比較画面が開けない。オフライン対応のときに、失敗したらキャッシュから消す
 - [解決 2026-12-17] `features.ts` が `web/public/motions/pitching.json` を import していて、開発サーバーで「public の中のファイルは JavaScript から import できない」という警告が出る(動作はする)。`src` に移すか、fetch で読む
