@@ -45,7 +45,7 @@ class Analysis:
     scale_window: tuple[int, int]  # 範囲内の添字
     direction: int
     raw: np.ndarray  # 欠損扱い+補間だけ(正規化済み)
-    smooth: np.ndarray  # + One Euro(正規化済み)
+    smooth: np.ndarray  # + 平滑化(正規化済み)
     series_raw: dict
     series_smooth: dict
 
@@ -140,11 +140,11 @@ def plot_overview(pose: PoseData, cfg: dict):
 
 
 def plot_angles(a: Analysis, marks: list[int] | None = None):
-    """角度の時系列: 平滑化なし(灰色)と One Euro 後(色)。marks のコマに縦線。"""
+    """角度の時系列: 平滑化なし(灰色)と平滑化後(色)。marks のコマに縦線。"""
     fig, ax = plt.subplots(len(SERIES_LABELS), 1, figsize=(14, 10), sharex=True)
     for k, (key, (label, unit)) in enumerate(SERIES_LABELS.items()):
         ax[k].plot(a.t, a.series_raw[key], color="0.6", lw=0.8, label="平滑化なし")
-        ax[k].plot(a.t, a.series_smooth[key], color=f"C{k}", lw=1.4, label="One Euro")
+        ax[k].plot(a.t, a.series_smooth[key], color=f"C{k}", lw=1.4, label="平滑化")
         ax[k].set_ylabel(f"{label}\n({unit})", fontsize=9)
         ax[k].grid(alpha=0.3)
         for m in marks or []:
@@ -155,8 +155,8 @@ def plot_angles(a: Analysis, marks: list[int] | None = None):
     w0, w1 = a.scale_window
     ax[0].axvspan(a.t[w0], a.t[w1 - 1], color="C2", alpha=0.15)
     ax[-1].set_xlabel("実時間(秒)  ※緑の帯: スケールを測った静止区間、点線: 棒人間の図のコマ")
-    oe = a.pose.meta.get("_one_euro", {})
-    fig.suptitle(f"{a.pose.meta['source']['file_name']} #{a.frame[0]}〜#{a.frame[-1]}  One Euro {oe}")
+    oe = a.pose.meta.get("_smoothing", "")
+    fig.suptitle(f"{a.pose.meta['source']['file_name']} #{a.frame[0]}〜#{a.frame[-1]}  平滑化 {oe}")
     fig.tight_layout()
     return fig
 

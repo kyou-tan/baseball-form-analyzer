@@ -46,13 +46,17 @@ def main() -> None:
     args = ap.parse_args()
 
     cfg = copy.deepcopy(CONFIG)
+    if args.min_cutoff is not None or args.beta is not None:
+        cfg["smoothing"]["method"] = "one_euro"  # One Euro のパラメータを指定したときだけ One Euro で描く
     if args.min_cutoff is not None:
         cfg["one_euro"]["min_cutoff"] = args.min_cutoff
     if args.beta is not None:
         cfg["one_euro"]["beta"] = args.beta
 
     pose = load_pose(args.json)
-    pose.meta["_one_euro"] = cfg["one_euro"]
+    sm = cfg["smoothing"]
+    pose.meta["_smoothing"] = (f"One Euro {cfg['one_euro']}" if sm["method"] == "one_euro"
+                               else f"Butterworth 前後両方向 {sm['cutoff_hz']}Hz")
     out = OUT_DIR / args.json.name.removesuffix(".json")
     out.mkdir(parents=True, exist_ok=True)
     tag = f"_{args.tag}" if args.tag else ""

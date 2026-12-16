@@ -74,6 +74,7 @@ def main() -> None:
         for beta in [0.0, 0.002, 0.005, 0.01, 0.02, 0.05]:
             cfg = copy.deepcopy(CONFIG)
             cfg["one_euro"].update(min_cutoff=mc, beta=beta)
+            cfg["smoothing"]["method"] = "one_euro"
             r = evaluate(xy, vis, t, cfg, quiet)
             if first:
                 print(f"{'(平滑化なし)':>17} | {r['still_raw']:16.1f} {0:8.1f} {1:14.2f}")

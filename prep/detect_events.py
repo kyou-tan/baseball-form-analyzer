@@ -54,9 +54,9 @@ def cmd_stage1(args: argparse.Namespace) -> None:
 
 def cmd_stage2(args: argparse.Namespace) -> None:
     from formlab.keyframes import detect_keyframes
+    from formlab.rep import stage2_search
 
     cfg = CONFIG
-    sc = cfg["segment"]
     paths = sorted({Path(p) for pat in args.json for p in (glob.glob(str(pat)) or [str(pat)])},
                    key=lambda p: load_range_first(p))
     truth = None
@@ -70,10 +70,7 @@ def cmd_stage2(args: argparse.Namespace) -> None:
         pose = load_pose(path)
         fps = pose.fps_real
         # 基準(手首の速さ最大)は、2段目で前後に足した余白を除いた範囲で探す(1段目の間引きの分だけ広げる)
-        step1 = sc["stage1_frame_step"]
-        lo = max(0, int(round(sc["stage2_before_sec"] * fps)) - step1)
-        hi = min(pose.n, pose.n - int(round(sc["stage2_after_sec"] * fps)) + step1)
-        kf = detect_keyframes(pose, args.motion, cfg, (lo, hi))
+        kf = detect_keyframes(pose, args.motion, cfg, stage2_search(pose, cfg))
         rep = None
         if truth:
             ov = [(min(pose.frame[-1], tr.end) - max(pose.frame[0], tr.start), tr.rep) for tr in truth]

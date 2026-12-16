@@ -51,12 +51,37 @@ export const CONFIG = {
     /** 線形補間で埋める欠損の最大の長さ(実時間 秒。仮置き) */
     interpMaxGapSec: 0.1,
     /**
-     * One Euro Filter(時間は実時間の秒、座標はピクセル)。既定値 1.0 / 0.0 / 1.0 では速い動きで約60ms遅れたため
+     * 平滑化の方式。2026-12-16 ステップ5で One Euro から 2次 Butterworth の前後両方向(filtfilt、遅れ 0)に変えた。
+     * 遮断周波数 12Hz(実時間)。お手本(OBP)にも同じ平滑化をかけてある(prep/tune_smoothing.py。仮置き)
+     */
+    method: 'butterworth' as 'butterworth' | 'oneEuro',
+    butterworth: { cutoffHz: 12.0 },
+    /**
+     * One Euro Filter(比較用。時間は実時間の秒、座標はピクセル)。既定値 1.0 / 0.0 / 1.0 では速い動きで約60ms遅れたため
      * beta を 0.01 にした(2026-12-16 ステップ2、prep/tune_one_euro.py。仮置き)
      */
     oneEuro: { minCutoff: 1.0, beta: 0.01, dCutoff: 1.0 },
     /** スケール(体幹長)を測る静止区間の長さ(実時間 秒。設計書の値) */
     scaleWindowSec: 0.3,
+  },
+  /** 自分とお手本の比較(Python の prep/config.py の compare と同じ値。JS への移植はステップ6。すべて仮置き) */
+  compare: {
+    /** 体格の近い順に、平均(骨格アニメーション・特徴量)に使う人数と、幅(標準偏差)に使う人数 */
+    nMean: 5,
+    nWidth: 20,
+    /** 差なし: 標準化した差の絶対値がこの値以下(設計書の初期値) */
+    noDiffZ: 1.0,
+    /** 球速との相関の絶対値がこの値未満の指標は順位づけに使わない(設計書の初期値) */
+    minAbsR: 0.2,
+    /** 強調する上位の数 */
+    topN: 3,
+    /** 再現性の課題: 自分の球ごとの標準偏差がお手本の幅のこの倍を超える */
+    repeatSdRatio: 0.5,
+    /** 時間合わせ: キーフレームの間を直線で伸び縮み(DTW は検証で改善が確かめられず使わない。decisions.md) */
+    align: 'keyframe' as 'keyframe' | 'dtw',
+    /** 共通の時間軸: 足上げ最高点の何秒前から、リリースの何秒後まで */
+    beforePeakSec: 0.3,
+    afterReleaseSec: 0.3,
   },
   export: {
     /**

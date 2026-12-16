@@ -148,6 +148,7 @@ def load_pitches(raw_dir: str | Path) -> list[ObpPitch]:
     pitches = []
     for key in sorted(lm, key=_pitch_sort_key):
         t, xyz, events = lm[key]
+        events = drop_inconsistent_events(events)
         m, p = meta[key], poi[key]
         throws = p["p_throws"]
         pitches.append(ObpPitch(
@@ -165,6 +166,22 @@ def load_pitches(raw_dir: str | Path) -> list[ObpPitch]:
             poi=p,
         ))
     return pitches
+
+
+def drop_inconsistent_events(events: dict[str, float | None]) -> dict[str, float | None]:
+    """リリースより後に記録された接地・足着地を、イベントなし(None)にする。
+
+    2026-12-16 ステップ5: 1球(2918_3)で接地(fp_10)・足着地(fp_100)がリリースの後に記録されていた
+    (同じ選手のほかの球はリリースの 0.2〜0.6 秒前)。フォースプレートのイベントの誤りとみなし、
+    足着地のイベントがない球と同じく、特徴量の選手平均と代表球から外す。
+    """
+    out = dict(events)
+    br = out.get("ball_release")
+    if br is not None:
+        for k in ("foot_contact", "foot_plant"):
+            if out.get(k) is not None and out[k] >= br:
+                out[k] = None
+    return out
 
 
 def _pitch_sort_key(session_pitch: str) -> tuple[int, int]:
@@ -244,7 +261,7 @@ class PreparedPitch:
 
     pitch: ObpPitch
     t: np.ndarray  # (n,) 秒(120Hz)
-    xy_m: np.ndarray  # (n, 33, 2) 真横 2D の m(平滑化なし。OBP の 20Hz フィルタ済み)。選手 JSON に入れる
+    xy_m: np.ndarray  # (n, 33, 2) 真横 2D の m(smooth なら平滑化後、正規化の前)。選手 JSON に入れる
     xy: np.ndarray  # (n, 33, 2) 平滑化 → 正規化した座標(特徴量の計算用)
     scale_m: float  # スケール(3D の体幹長、m)
     index: dict[str, int | None]  # イベント → 120Hz の添字
@@ -273,15 +290,15 @@ def as_pose_data(t: np.ndarray, xy_px: np.ndarray) -> "PoseData":
 
 
 def prepare_pitch(p: ObpPitch, cfg: dict, smooth: bool | None = None) -> PreparedPitch:
-    """設計書の手順: 120Hz に間引く → 真横に正射影 →(smooth なら One Euro)→ 正規化 → 特徴量。
+    """設計書の手順: 120Hz に間引く → 真横に正射影 →(smooth なら自分の動画と同じ平滑化)→ 正規化 → 特徴量。
 
-    smooth を省くと cfg["obp"]["one_euro"] に従う(既定は False: OBP の 20Hz フィルタのまま。decisions.md 参照)。
-    スケールは 3D の体幹長(trunk_length_3d)。One Euro をかけるときは、m をピクセル相当
-    (体幹長 = px_per_scale px)に直してかける(beta の効き方を自分の動画とそろえるため)。
+    smooth を省くと cfg["obp"]["smooth"] に従う(既定は True: Butterworth 12Hz の前後両方向。decisions.md 参照)。
+    スケールは 3D の体幹長(trunk_length_3d)。平滑化は m をピクセル相当(体幹長 = px_per_scale px)に直してかける
+    (One Euro に切り替えたときに beta の効き方を自分の動画とそろえるため)。
     足着地は cfg["obp"]["foot_plant_event"] のイベントを使う。
     """
     if smooth is None:
-        smooth = bool(cfg["obp"]["one_euro"])
+        smooth = bool(cfg["obp"]["smooth"])
     from .features import pitching_features
     from .normalize import normalize
     from .smoothing import clean_points
@@ -293,6 +310,7 @@ def prepare_pitch(p: ObpPitch, cfg: dict, smooth: bool | None = None) -> Prepare
     px = xy_m / scale_m * oc["px_per_scale"]
     vis = np.where(np.isfinite(px[:, :, 0]), 1.0, 0.0)
     px = clean_points(px, vis, t, cfg, smooth=smooth)
+    xy_m = px / oc["px_per_scale"] * scale_m
     xy = normalize(px, oc["px_per_scale"], direction=1)
     index = {k: nearest_index(t, v) for k, v in p.events.items()}
     fp = index.get(oc["foot_plant_event"])

@@ -233,11 +233,11 @@ def test_prepare_pitch_left_handed_same_2d_as_right():
     np.testing.assert_allclose(left.xy, r.xy, equal_nan=True)
 
 
-def test_prepare_pitch_one_euro_switch():
-    """設定 obp.one_euro に従って One Euro をかける(静止姿勢なら結果は同じ)。"""
+def test_prepare_pitch_smooth_switch():
+    """設定 obp.smooth に従って平滑化する(静止姿勢なら結果は同じ)。"""
     cfg = copy.deepcopy(CONFIG)
-    assert cfg["obp"]["one_euro"] is False
-    cfg["obp"]["one_euro"] = True
+    assert cfg["obp"]["smooth"] is True
+    cfg["obp"]["smooth"] = False
     a = obp.prepare_pitch(_pitch(), cfg)
     b = obp.prepare_pitch(_pitch(), CONFIG)
     np.testing.assert_allclose(a.xy, b.xy, equal_nan=True, atol=1e-9)

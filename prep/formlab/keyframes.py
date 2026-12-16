@@ -89,17 +89,18 @@ def _nanargmax(x: np.ndarray, lo: int, hi: int) -> int | None:
     return lo + int(np.nanargmax(x[lo:hi]))
 
 
-def detect_keyframes(pose: PoseData, motion: str, cfg: dict, search: tuple[int, int] | None = None) -> Keyframes:
+def detect_keyframes(pose: PoseData, motion: str, cfg: dict, search: tuple[int, int] | None = None,
+                     smooth: bool = True) -> Keyframes:
     """1球分のデータ(2段目の範囲)からキーフレームを検出する。
 
     motion は "pitching" か "batting"。search は基準(手首の速さ最大)を探す範囲(pose の添字、[lo, hi))。
-    省略すると全体。
+    省略すると全体。smooth=False なら平滑化しない(OBP のようにフィルタ済みのデータ用)。
     """
     kc = cfg["keyframes"]
     t = pose.t_real
     n = pose.n
     kf = Keyframes(motion=motion)
-    xy = clean_points(pose.xy, pose.vis, t, cfg, smooth=True)
+    xy = clean_points(pose.xy, pose.vis, t, cfg, smooth=smooth)
 
     lo, hi = search if search else (0, n)
     # スケールは区間の最初(構え)から基準までの間で最も静かな 0.3 秒(設計書: 1球の開始直後)

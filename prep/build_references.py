@@ -89,7 +89,8 @@ def build(cfg: dict) -> tuple[list[dict], dict[str, dict], dict[str, dict], dict
 
 
 def player_json(pid: str, pp: obp.PreparedPitch, cfg: dict) -> dict:
-    """選手 JSON(設計書「データ形式」)。座標は真横 2D の m(横 = 投球方向が正、縦 = 下が正)で、平滑化・正規化の前。"""
+    """選手 JSON(設計書「データ形式」)。座標は真横 2D の m(横 = 投球方向が正、縦 = 下が正)で、
+    自分の動画と同じ平滑化(Butterworth 12Hz の前後両方向)の後・正規化の前。アプリ側で平滑化し直さない。"""
     oc = cfg["obp"]
     p = pp.pitch
     digits = oc["coord_digits"]
@@ -134,7 +135,8 @@ def check(cfg: dict, index: list[dict], correlations: dict, by_user: dict) -> No
     print(f"球 {len(pps)}・選手 {len(index)}(右投げ {sum(e['throws'] == 'R' for e in index)}・"
           f"左投げ {sum(e['throws'] == 'L' for e in index)} は左右反転)")
     no_fp = [pp.pitch.session_pitch for pp in pps if pp.pitch.events[cfg["obp"]["foot_plant_event"]] is None]
-    print(f"足着地のイベントがない球 {len(no_fp)}: {', '.join(no_fp)}(特徴量の選手平均から除く)")
+    print(f"足着地のイベントがない球 {len(no_fp)}: {', '.join(no_fp)}(特徴量の選手平均から除く。"
+          "リリースより後に記録された足着地もイベントなしとして数える)")
     print(f"代表球に足着地がない選手: {[e['id'] for e in index if e['features']['stride_length@foot_plant'] is None]}")
 
     # 1. 投球方向が右・投げ腕が右になっているか(リリースで手首が腰より前、投げ腕側の肩が前)
@@ -145,14 +147,13 @@ def check(cfg: dict, index: list[dict], correlations: dict, by_user: dict) -> No
         arm.append(pp.xy[br, obp.R_SHOULDER, 0] > pp.xy[br, obp.L_SHOULDER, 0])
     print(f"リリースで投げ腕の手首が腰より前: {np.mean(ahead) * 100:.0f}%、投げ腕の肩がグラブ側の肩より前: {np.mean(arm) * 100:.0f}%")
 
-    # 2. アプリの検出ルール(平滑化なし)と OBP のイベントの差
+    # 2. アプリの検出ルール(OBP は prepare_pitch で平滑化済みなので、ここではかけ直さない)と OBP のイベントの差
     cfg_raw = copy.deepcopy(cfg)
-    cfg_raw["one_euro"]["min_cutoff"] = 1e9  # 実質かけない
     diffs: dict[str, list[float]] = {"peak_knee": [], "foot_plant": [], "release": []}
     names = {"peak_knee": "peak_knee_height", "foot_plant": cfg["obp"]["foot_plant_event"], "release": "ball_release"}
     for pp in pps:
         px = pp.xy_m / pp.scale_m * cfg["obp"]["px_per_scale"]
-        kf = detect_keyframes(obp.as_pose_data(pp.t, px), "pitching", cfg_raw)
+        kf = detect_keyframes(obp.as_pose_data(pp.t, px), "pitching", cfg_raw, smooth=False)
         for k, ev in names.items():
             i, sec = getattr(kf, k), pp.pitch.events[ev]
             if i is not None and sec is not None:
