@@ -1,0 +1,300 @@
+"""お手本データ: OpenBiomechanics Project(OBP)の投球データの読み込みと前処理(ステップ4)。
+
+元データ(prep/data/raw/obp/。コミットしない。ライセンス CC BY-NC-SA 4.0):
+  pitching_landmarks.zip  関節中心の 3D 座標(m、360Hz)。GitHub Releases の dataset-v1
+  metadata.csv            選手(user)・身長(m)・体重(kg)・年齢・競技レベル・球速(mph)
+  poi_metrics.csv         1球ごとの要約指標(投げ腕の左右 p_throws や OBP が計算した 3D の指標)
+
+OBP の座標(公式 README「Global Coordinate System」): +x が二塁→本塁(投球方向)、+y が一塁方向、+z が上。
+三塁側から見た面(設計書: 投球方向が右)は、x をそのまま右、z を上にした正射影になる。アプリの画像座標に
+合わせて縦は「下が正」にする: 2D = (x, −z)。
+
+左右の扱い: OBP の点の名前は投げ腕側(shoulder_jc, rear_hip …)とグラブ側(glove_shoulder_jc, lead_hip …)で
+付いている。投げ腕側を MediaPipe の「右」の番号に当てれば、左投手も右投手と同じ並びになる(左右反転)。
+3D でも鏡に映した形にするため、左投手は y の符号を反転する(正射影の 2D は y を使わないので変わらない)。
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from .pose_io import (L_ANKLE, L_ELBOW, L_HIP, L_KNEE, L_SHOULDER, L_WRIST, N_POINTS, R_ANKLE, R_ELBOW, R_HIP, R_KNEE,
+                      R_SHOULDER, R_WRIST)
+
+# OBP の関節中心 → MediaPipe の番号(投げ腕側 = 右、グラブ側・踏み出し足 = 左)。
+# OBP に頭(鼻)・かかと・つま先の関節中心はない。手の中心(hand_jc)は MediaPipe に当たる点がないので使わない。
+# 注意: MediaPipe の「腰」は皮膚の上から見た位置で、OBP の股関節中心(骨盤の中)とはずれる(設計書。ずれの量は未検証)
+LANDMARK_TO_MP: dict[str, int] = {
+    "glove_shoulder_jc": L_SHOULDER,
+    "shoulder_jc": R_SHOULDER,
+    "glove_elbow_jc": L_ELBOW,
+    "elbow_jc": R_ELBOW,
+    "glove_wrist_jc": L_WRIST,
+    "wrist_jc": R_WRIST,
+    "lead_hip": L_HIP,
+    "rear_hip": R_HIP,
+    "lead_knee_jc": L_KNEE,
+    "rear_knee_jc": R_KNEE,
+    "lead_ankle_jc": L_ANKLE,
+    "rear_ankle_jc": R_ANKLE,
+}
+# 選手 JSON の点の名前(設計書「データ形式」の l_shoulder などに合わせる)
+POINT_NAMES: dict[int, str] = {
+    L_SHOULDER: "l_shoulder", R_SHOULDER: "r_shoulder",
+    L_ELBOW: "l_elbow", R_ELBOW: "r_elbow",
+    L_WRIST: "l_wrist", R_WRIST: "r_wrist",
+    L_HIP: "l_hip", R_HIP: "r_hip",
+    L_KNEE: "l_knee", R_KNEE: "r_knee",
+    L_ANKLE: "l_ankle", R_ANKLE: "r_ankle",
+}
+# OBP のイベントの列 → 選手 JSON の名前。時刻は記録の先頭からの秒
+EVENT_COLUMNS: dict[str, str] = {
+    "peak_knee_height": "pkh_time",
+    "foot_contact": "fp_10_time",  # 踏み出し足に体重の 10% がかかった瞬間(接地)
+    "foot_plant": "fp_100_time",  # 体重の 100%(OBP の foot plant)
+    "max_external_rotation": "MER_time",
+    "ball_release": "BR_time",
+    "max_internal_rotation": "MIR_time",
+}
+
+
+@dataclass
+class ObpPitch:
+    """OBP の1球。座標は投げ腕側を右に揃えたもの(左投手は鏡に映した形)。"""
+
+    session_pitch: str
+    user: str
+    throws: str  # 元の投げ腕 "R" / "L"
+    speed_mph: float
+    height_m: float
+    mass_kg: float
+    age_yrs: float | None
+    level: str
+    t: np.ndarray  # (n,) 秒。記録の先頭が 0
+    xyz: np.ndarray  # (n, 33, 3) m。対応のない点は NaN
+    events: dict[str, float | None] = field(default_factory=dict)  # EVENT_COLUMNS の名前 → 秒(なければ None)
+    poi: dict[str, str] = field(default_factory=dict)  # poi_metrics.csv の行(照合用)
+
+    @property
+    def mirrored(self) -> bool:
+        return self.throws == "L"
+
+
+def _float_or_none(s: str | None) -> float | None:
+    if s is None or s.strip() == "":
+        return None
+    return float(s)
+
+
+def parse_landmark_rows(header: list[str], rows: list[list[str]]) -> tuple[np.ndarray, np.ndarray, dict[str, float | None]]:
+    """landmarks.csv の1球分の行 → (t, xyz (n, 33, 3), イベントの秒)。イベントは全行で同じ値が入っている。"""
+    ix = {k: i for i, k in enumerate(header)}
+    n = len(rows)
+    t = np.array([float(r[ix["time"]]) for r in rows])
+    xyz = np.full((n, N_POINTS, 3), np.nan)
+    for name, j in LANDMARK_TO_MP.items():
+        for d, axis in enumerate("xyz"):
+            col = ix[f"{name}_{axis}"]
+            xyz[:, j, d] = [float(r[col]) if r[col] != "" else np.nan for r in rows]
+    events = {key: _float_or_none(rows[0][ix[col]]) for key, col in EVENT_COLUMNS.items()}
+    return t, xyz, events
+
+
+def read_landmarks(zip_path: str | Path) -> dict[str, tuple[np.ndarray, np.ndarray, dict[str, float | None]]]:
+    """pitching_landmarks.zip の landmarks.csv を展開せずに読み、session_pitch ごとにまとめる。"""
+    grouped: dict[str, list[list[str]]] = {}
+    with zipfile.ZipFile(zip_path) as z:
+        names = [n for n in z.namelist() if n.endswith(".csv")]
+        if len(names) != 1:
+            raise ValueError(f"zip の中の CSV が1つではありません: {names}")
+        with z.open(names[0]) as raw:
+            reader = csv.reader(io.TextIOWrapper(raw, encoding="utf-8"))
+            header = next(reader)
+            for row in reader:
+                grouped.setdefault(row[0], []).append(row)
+    return {k: parse_landmark_rows(header, rows) for k, rows in grouped.items()}
+
+
+def read_csv_by_pitch(path: str | Path) -> dict[str, dict[str, str]]:
+    with open(path, encoding="utf-8", newline="") as f:
+        return {row["session_pitch"]: row for row in csv.DictReader(f)}
+
+
+def mirror_left_handed(xyz: np.ndarray, throws: str) -> np.ndarray:
+    """左投手なら y(一塁方向)の符号を反転した写しを返す。右投手はそのまま(写し)。"""
+    out = xyz.copy()
+    if throws == "L":
+        out[..., 1] *= -1
+    elif throws != "R":
+        raise ValueError(f"投げ腕が不明です: {throws!r}")
+    return out
+
+
+def load_pitches(raw_dir: str | Path) -> list[ObpPitch]:
+    """prep/data/raw/obp/ の3つのファイルから全球を読む(session_pitch の順)。"""
+    raw_dir = Path(raw_dir)
+    lm = read_landmarks(raw_dir / "pitching_landmarks.zip")
+    meta = read_csv_by_pitch(raw_dir / "metadata.csv")
+    poi = read_csv_by_pitch(raw_dir / "poi_metrics.csv")
+    missing = sorted(set(lm) - set(meta)) + sorted(set(lm) - set(poi))
+    if missing:
+        raise ValueError(f"metadata.csv / poi_metrics.csv にない球があります: {missing[:5]}")
+    pitches = []
+    for key in sorted(lm, key=_pitch_sort_key):
+        t, xyz, events = lm[key]
+        m, p = meta[key], poi[key]
+        throws = p["p_throws"]
+        pitches.append(ObpPitch(
+            session_pitch=key,
+            user=m["user"],
+            throws=throws,
+            speed_mph=float(m["pitch_speed_mph"]),
+            height_m=float(m["session_height_m"]),
+            mass_kg=float(m["session_mass_kg"]),
+            age_yrs=_float_or_none(m.get("age_yrs")),
+            level=m["playing_level"],
+            t=t,
+            xyz=mirror_left_handed(xyz, throws),
+            events=events,
+            poi=p,
+        ))
+    return pitches
+
+
+def _pitch_sort_key(session_pitch: str) -> tuple[int, int]:
+    s, p = session_pitch.split("_")
+    return int(s), int(p)
+
+
+def side_view(xyz: np.ndarray) -> np.ndarray:
+    """(…, 3) → (…, 2): 三塁側から見た正射影。横 = x(投球方向が右)、縦 = −z(下が正)。単位は m のまま。"""
+    return np.stack([xyz[..., 0], -xyz[..., 2]], axis=-1)
+
+
+def decimate(t: np.ndarray, values: np.ndarray, src_hz: float, dst_hz: float) -> tuple[np.ndarray, np.ndarray]:
+    """src_hz の記録を dst_hz に間引く(先頭から step コマごと)。src_hz が dst_hz の整数倍でなければ ValueError。
+
+    OBP のデータは 20Hz のローパスフィルタ済み(公式 README)なので、間引く前のフィルタはかけない。
+    記録の間隔が src_hz と合っているかも確かめる(OBP の time は小数4桁に丸められているので 1% まで許す)。
+    """
+    ratio = src_hz / dst_hz
+    step = int(round(ratio))
+    if step < 1 or abs(ratio - step) > 1e-9:
+        raise ValueError(f"{src_hz}Hz → {dst_hz}Hz は整数の間引きになりません")
+    if len(t) >= 2:
+        dt = float(np.median(np.diff(t)))
+        if abs(dt * src_hz - 1) > 0.01:
+            raise ValueError(f"記録の間隔 {dt:.5f} 秒が {src_hz}Hz と合いません")
+    return t[::step], values[::step]
+
+
+def nearest_index(t: np.ndarray, sec: float | None) -> int | None:
+    """時刻 sec に最も近いコマの添字。sec が None か、記録の範囲の外(半コマより外)なら None。"""
+    if sec is None or len(t) == 0:
+        return None
+    half = (t[1] - t[0]) / 2 if len(t) >= 2 else 0.0
+    if sec < t[0] - half or sec > t[-1] + half:
+        return None
+    return int(np.argmin(np.abs(t - sec)))
+
+
+def trunk_length_3d(xyz: np.ndarray) -> float:
+    """3D の体幹長(両肩の中点〜両腰の中点、m)の中央値。
+
+    関節中心どうしの 3D の距離は姿勢でほとんど変わらないので、構えの静止時に真横から見た長さ(アプリのスケール)
+    の代わりに使う。OBP の記録は足上げの近くから始まり、構えの静止区間が入っていないため。
+    """
+    sm = (xyz[:, L_SHOULDER] + xyz[:, R_SHOULDER]) / 2
+    hm = (xyz[:, L_HIP] + xyz[:, R_HIP]) / 2
+    length = float(np.nanmedian(np.linalg.norm(sm - hm, axis=1)))
+    if not length > 0:
+        raise ValueError("体幹長が測れません")
+    return length
+
+
+def group_by_user(pitches: list[ObpPitch]) -> dict[str, list[ObpPitch]]:
+    """選手(user)ごとにまとめる。選手の並びは最初の球の順。"""
+    out: dict[str, list[ObpPitch]] = {}
+    for p in pitches:
+        out.setdefault(p.user, []).append(p)
+    return out
+
+
+def representative(pitches: list[ObpPitch], foot_plant_event: str = "foot_plant") -> ObpPitch:
+    """選手の代表球: 球速がその選手の中央値に最も近い1球(設計書)。同じ近さなら先の球。
+
+    足着地(foot_plant_event)とリリースのイベントがある球から選ぶ。そういう球がなければ全球から選ぶ。
+    """
+    usable = [p for p in pitches
+              if p.events.get(foot_plant_event) is not None and p.events.get("ball_release") is not None]
+    pool = usable or pitches
+    med = float(np.median([p.speed_mph for p in pool]))
+    return min(pool, key=lambda p: abs(p.speed_mph - med))  # min は同点なら先の要素を返す
+
+
+@dataclass
+class PreparedPitch:
+    """1球を 120Hz・真横 2D にして、アプリと同じ平滑化・正規化をかけた結果。"""
+
+    pitch: ObpPitch
+    t: np.ndarray  # (n,) 秒(120Hz)
+    xy_m: np.ndarray  # (n, 33, 2) 真横 2D の m(平滑化なし。OBP の 20Hz フィルタ済み)。選手 JSON に入れる
+    xy: np.ndarray  # (n, 33, 2) 平滑化 → 正規化した座標(特徴量の計算用)
+    scale_m: float  # スケール(3D の体幹長、m)
+    index: dict[str, int | None]  # イベント → 120Hz の添字
+    features: dict[str, float]
+
+
+def as_pose_data(t: np.ndarray, xy_px: np.ndarray) -> "PoseData":
+    """検出ルールを OBP で試すための PoseData(ピクセル相当の座標、点があれば visibility 1)。
+
+    OBP にかかと・つま先はないので、足着地の検出に使うかかと・つま先の位置に足首を入れる。
+    """
+    from .pose_io import L_FOOT_INDEX, L_HEEL, R_FOOT_INDEX, R_HEEL, PoseData
+
+    xy = xy_px.copy()
+    for heel, toe, ankle in ((L_HEEL, L_FOOT_INDEX, L_ANKLE), (R_HEEL, R_FOOT_INDEX, R_ANKLE)):
+        xy[:, heel] = xy[:, ankle]
+        xy[:, toe] = xy[:, ankle]
+    n = len(t)
+    vis = np.where(np.isfinite(xy[:, :, 0]), 1.0, 0.0)
+    fps = 1 / float(np.median(np.diff(t)))
+    return PoseData(
+        frame=np.arange(n), t_file=t.copy(), t_real=t.copy(), xy=xy, z=np.full((n, N_POINTS), np.nan), vis=vis,
+        world=np.full((n, N_POINTS, 3), np.nan), detected=np.ones(n, dtype=bool), width=0, height=0,
+        meta={"source": {"capture_fps": fps, "file_fps": fps}},
+    )
+
+
+def prepare_pitch(p: ObpPitch, cfg: dict, smooth: bool | None = None) -> PreparedPitch:
+    """設計書の手順: 120Hz に間引く → 真横に正射影 →(smooth なら One Euro)→ 正規化 → 特徴量。
+
+    smooth を省くと cfg["obp"]["one_euro"] に従う(既定は False: OBP の 20Hz フィルタのまま。decisions.md 参照)。
+    スケールは 3D の体幹長(trunk_length_3d)。One Euro をかけるときは、m をピクセル相当
+    (体幹長 = px_per_scale px)に直してかける(beta の効き方を自分の動画とそろえるため)。
+    足着地は cfg["obp"]["foot_plant_event"] のイベントを使う。
+    """
+    if smooth is None:
+        smooth = bool(cfg["obp"]["one_euro"])
+    from .features import pitching_features
+    from .normalize import normalize
+    from .smoothing import clean_points
+
+    oc = cfg["obp"]
+    t, xyz = decimate(p.t, p.xyz, oc["src_hz"], oc["out_hz"])
+    xy_m = side_view(xyz)
+    scale_m = trunk_length_3d(xyz)
+    px = xy_m / scale_m * oc["px_per_scale"]
+    vis = np.where(np.isfinite(px[:, :, 0]), 1.0, 0.0)
+    px = clean_points(px, vis, t, cfg, smooth=smooth)
+    xy = normalize(px, oc["px_per_scale"], direction=1)
+    index = {k: nearest_index(t, v) for k, v in p.events.items()}
+    fp = index.get(oc["foot_plant_event"])
+    feats = pitching_features(xy, t, fp, index.get("ball_release"))
+    return PreparedPitch(p, t, xy_m, xy, scale_m, index, feats)

@@ -77,6 +77,26 @@ CONFIG: dict = {
         "impact_max_search_sec": 0.4,
         "impact_shoulder_ratio": 0.4,
     },
+    # お手本データ(OBP 投球)の前処理(formlab/obp.py・build_references.py)。ステップ4
+    "obp": {
+        # OBP のマーカー由来データ(landmarks)の記録の頻度(公式 README: 360 Hz)
+        "src_hz": 360,
+        # 保存する頻度(設計書: 360Hz を 120Hz に間引く。自分の動画の撮影 120fps と同じ)
+        "out_hz": 120,
+        # One Euro Filter を同じ条件でかけるための「ピクセル相当」の大きさ: 体幹長(スケール)1 つ分を何 px とみなすか。
+        # One Euro の beta は速さの単位(px/秒)で効き方が変わるため、OBP の m をこの倍率で px 相当に直してからかける。
+        # 889 の1球目のスケール 110.7px(1920x1080 の動画)から(仮置き)
+        "px_per_scale": 110.0,
+        # OBP に One Euro Filter をかけるか。2026-12-16 かけないことにした(利用者が承認): OBP はもとから 20Hz の
+        # ローパスフィルタ済みで、今の One Euro(上の one_euro)をかけると足上げ最高点の検出が約17ms 遅れ、
+        # リリースの膝角度が約6°・足着地の肘角度が約20° ずれた(411球の中央値)。自分の動画側の平滑化はステップ5で見直す
+        "one_euro": False,
+        # 選手 JSON の座標の小数の桁数(m。3 桁 = 1mm)
+        "coord_digits": 3,
+        # 足着地に使う OBP のイベント(formlab/obp.py の EVENT_COLUMNS の名前): foot_plant = fp_100(体重の100%がかかった瞬間)。
+        # foot_contact = fp_10(体重の10% = 接地)もある。アプリの検出(足が地面近くで止まる瞬間)とどちらが近いかは build_references.py で確認する
+        "foot_plant_event": "foot_plant",
+    },
     # 正解データとの比較(formlab/evaluate.py)
     "evaluate": {
         # キーフレームの基準: 設計書「30fps換算で±2コマ以内」= 実時間 ±2/30 秒(120fps で ±8コマ)

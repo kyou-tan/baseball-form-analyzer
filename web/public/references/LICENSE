@@ -1,0 +1,39 @@
+License for the data in this folder (web/public/references/)
+==============================================================
+
+The files in this folder are derived from The OpenBiomechanics Project (OBP)
+by Driveline Baseball Research and Development:
+
+  https://openbiomechanics.org
+  https://github.com/drivelineresearch/openbiomechanics
+
+They are licensed under the Creative Commons Attribution-NonCommercial-ShareAlike
+4.0 International License (CC BY-NC-SA 4.0), the same license as the original data:
+
+  https://creativecommons.org/licenses/by-nc-sa/4.0/
+  (legal code: https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode)
+
+Changes were made to the original data. See README.md in this folder for the
+list of changes. The original data are not endorsed by, and this project is
+not affiliated with, Driveline Baseball.
+
+The original data license (LICENSE-DATA.md in the OBP repository) adds a
+specific exclusion: employees, contractors, associates and significant
+shareholders of professional sports organizations or financial analysis firms
+may not use the OBP data in any form without a separate paid license from
+Driveline. See:
+
+  https://github.com/drivelineresearch/openbiomechanics/blob/main/LICENSE-DATA.md
+
+The source code of this application is licensed separately under the MIT
+License (see LICENSE in the repository root). The MIT License does not apply
+to the files in this folder.
+
+----------------------------------------------------------------------
+日本語の要約(正式な条件は上記の英文と CC のライセンス本文)
+
+このフォルダのデータは OpenBiomechanics Project(OBP、Driveline Baseball の研究開発部門)の
+データを加工したもので、元のデータと同じ CC BY-NC-SA 4.0(表示・非営利・継承)で提供する。
+加工の内容は同じフォルダの README.md に書いた。プロスポーツ組織・金融分析会社の関係者は、
+OBP の追加条項により、Driveline の有償ライセンスなしには使えない。アプリのコード(MIT)とは
+ライセンスが別。
