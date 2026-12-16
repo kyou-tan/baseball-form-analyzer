@@ -134,6 +134,8 @@ export function compareFeatures(
   ref: Record<string, RefStat>,
   correlations: Correlations,
   defs: FeatureDef[],
+  /** 数を数えるときの助数詞(MotionDef.repCounter) */
+  counter = '球',
 ): FeatureComparison[] {
   const cc = CONFIG.compare
   const out = defs.map((def, order) => {
@@ -146,7 +148,7 @@ export function compareFeatures(
     const r = rRaw === null || rRaw === undefined ? NaN : rRaw
     const rankable = def.mode === 'numeric' && Number.isFinite(r) && Math.abs(r) >= cc.minAbsR && Number.isFinite(z)
     const notes: string[] = []
-    if (own.n < vals.length) notes.push(`${vals.length - own.n}球で測れない`)
+    if (own.n < vals.length) notes.push(`${vals.length - own.n}${counter}で測れない`)
     const repeatIssue = Number.isFinite(own.sd) && Number.isFinite(rs.sd) && own.sd > cc.repeatSdRatio * rs.sd
     const c: FeatureComparison = {
       def,

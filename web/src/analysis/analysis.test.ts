@@ -235,6 +235,15 @@ describe('比較', () => {
     const r2 = rankByBody([entry('p_0', 1.7, 70, { x: null }), entry('p_1', 1.71, 71, { x: 2 }), entry('p_2', 1.72, 72, { x: 4 })], 1.7, 70)
     expect(referenceStats(r2, 2, 3, ['x']).x).toMatchObject({ mean: 2, nMean: 1, nWidth: 2 })
   })
+  it('測れない数の注記は動作の助数詞で数える', () => {
+    const feats = (n: number) => Array.from({ length: n }, () => Object.fromEntries(BATTING.features.map((f) => [f.id, 3])))
+    const r = feats(3)
+    r[1]['stride_length@foot_plant'] = NaN
+    const ref = Object.fromEntries(BATTING.features.map((f) => [f.id, { mean: 0, sd: 1, nMean: 5, nWidth: 20 }]))
+    const cr = Object.fromEntries(BATTING.features.map((f) => [f.id, { r: 0.1, n: 98 }]))
+    const c = compareFeatures(r, ref, cr, BATTING.features, BATTING.repCounter).find((x) => x.def.id === 'stride_length@foot_plant')!
+    expect(c.notes).toEqual(['1回で測れない'])
+  })
   it('標準化した差と差なし・1球ではばらつきを出さない', () => {
     let c = compareFeatures(reps(2, 2), refAll(0, 4), corr(0.3), PITCHING.features).find((x) => x.def.id === 'trunk_tilt@ball_release')!
     expect(c.z).toBeCloseTo(0.5)
@@ -346,6 +355,7 @@ describe('時間合わせ・お手本の平均骨格', () => {
 describe('打撃の特徴量・インパクト(ステップ8)', () => {
   it('動作の定義: 打撃の指標と扱い', () => {
     expect(getMotion('batting')).toBe(BATTING)
+    expect([PITCHING.repCounter, BATTING.repCounter]).toEqual(['球', '回'])
     expect(BATTING.features.filter((f) => f.mode === 'numeric').map((f) => f.id)).toEqual([
       'stride_length@foot_plant',
       'front_knee_angle@impact',

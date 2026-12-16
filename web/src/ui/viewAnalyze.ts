@@ -125,7 +125,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
   const renderResume = () => {
     const n = remainingRanges(s.plan, s.reps).length
     $(root, '#resume').hidden = running() || n === 0
-    $(root, '#resume span').textContent = `途中で止まった解析があります(残り ${n} ${batting ? '回' : '球'})。` + (hasVideo ? '' : '同じ動画を選ぶと続きから解析できます。')
+    $(root, '#resume span').textContent = `途中で止まった解析があります(残り ${n} ${s.motion.repCounter})。` + (hasVideo ? '' : '同じ動画を選ぶと続きから解析できます。')
   }
   const progress = (done: number, total: number, label: string, elapsedMs: number) => {
     if (left) return
@@ -311,7 +311,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
     const pose1 = parsePose(data)
     const { segments } = segmentPose(pose1)
     const accepted = segments.filter((x) => x.accepted)
-    log(`1段目: ${fmt(stage1Ms / 1000, 0)} 秒。${accepted.length} ${batting ? '回' : '球'}を見つけました` +
+    log(`1段目: ${fmt(stage1Ms / 1000, 0)} 秒。${accepted.length} ${s.motion.repCounter}を見つけました` +
       (segments.length > accepted.length ? `(外した候補 ${segments.length - accepted.length}: ${segments.filter((x) => !x.accepted).map((x) => `#${x.startFrame}〜 ${x.reason}`).join('、')})` : ''), true)
     if (!accepted.length) throw new Error(batting ? 'スイングが見つかりませんでした。撮り方(真横・全身・構えで止まる)を確かめてください' : '球が見つかりませんでした。撮り方(真横・全身・投げる前に止まる)を確かめてください')
     s.stage1 = data
@@ -418,7 +418,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
 
   renderReps()
   if (s.reps.length || s.plan.length) {
-    log(`${s.reps.length} ${batting ? '回' : '球'}(${s.stage1Ms !== null ? '解析済み' : '保存・読み込みした結果'})`)
+    log(`${s.reps.length} ${s.motion.repCounter}(${s.stage1Ms !== null ? '解析済み' : '保存・読み込みした結果'})`)
     if (s.reps.length) select(s.reps[0])
   } else if (hasVideo) void runAll()
   else log('動画がありません。「1. 動画登録」で動画を選んでください')

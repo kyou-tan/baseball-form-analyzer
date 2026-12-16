@@ -5,6 +5,7 @@
   "ownSpeedLabel": "球速",
   "sideLabel": "投げ",
   "repUnit": "球",
+  "repCounter": "球",
   "directionLabel": "投球方向",
   "keyframes": [
     { "id": "peak_knee_height", "label": "足上げ最高点" },

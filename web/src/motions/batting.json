@@ -5,6 +5,7 @@
   "ownSpeedLabel": "スイング速度",
   "sideLabel": "打席",
   "repUnit": "スイング",
+  "repCounter": "回",
   "directionLabel": "投手方向",
   "keyframes": [
     { "id": "foot_plant", "label": "足着地" },

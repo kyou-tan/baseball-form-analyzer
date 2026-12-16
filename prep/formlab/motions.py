@@ -26,6 +26,8 @@ class MotionSpec:
     phases: tuple[tuple[str, str, str], ...]
     # 速さの指標の名前(球速との相関・お手本の一覧の列)
     speed_label: str
+    # 数を数えるときの助数詞(3 球 / 3 回)
+    rep_counter: str
 
 
 PITCHING = MotionSpec(
@@ -37,6 +39,7 @@ PITCHING = MotionSpec(
     phases=(("踏み出し(足上げ最高点→足着地)", "peak_knee_height", "foot_plant"),
             ("加速(足着地→リリース)", "foot_plant", "ball_release")),
     speed_label="球速",
+    rep_counter="球",
 )
 
 # 打撃のフェーズ(設計書: 構え → テイクバック → 足着地 → インパクト → フォロー)のうち、検出できるキーフレームは
@@ -49,6 +52,7 @@ BATTING = MotionSpec(
     keyframe_to_event={"foot_plant": "foot_plant", "impact": "impact"},
     phases=(("スイング(足着地→インパクト)", "foot_plant", "impact"),),
     speed_label="バットスピード",
+    rep_counter="回",
 )
 
 MOTIONS: dict[str, MotionSpec] = {"pitching": PITCHING, "batting": BATTING}

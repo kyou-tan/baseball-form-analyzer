@@ -231,6 +231,28 @@ def test_compare_features_batting_has_no_rankable_when_r_weak():
     assert not any(c.rankable for c in comps)
 
 
+def test_compare_features_notes_use_rep_counter():
+    from formlab.compare import RefStat
+
+    ref = {k: RefStat(0.0, 1.0, 5, 20) for k in BATTING_FEATURES}
+    corr = {k: {"r": 0.1, "n": 98} for k in BATTING_FEATURES}
+    reps = [{k: 3.0 for k in BATTING_FEATURES} for _ in range(3)]
+    reps[1]["stride_length@foot_plant"] = math.nan
+    c = {c.key: c for c in compare_features(reps, ref, corr, CONFIG, "batting")}["stride_length@foot_plant"]
+    assert c.notes == ["1回で測れない"]
+
+
+def test_motion_spec_matches_web_json():
+    """Python の動作定義の名前・助数詞が、Web 側の正本(web/src/motions/*.json)と同じ。"""
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "web" / "src" / "motions"
+    for spec in (PITCHING, BATTING):
+        js = json.loads((root / f"{spec.name}.json").read_text(encoding="utf-8"))
+        assert (spec.label, spec.speed_label, spec.rep_counter) == (js["label"], js["speedLabel"], js["repCounter"])
+
+
 def test_get_motion():
     assert get_motion("pitching") is PITCHING and get_motion(BATTING) is BATTING
     with pytest.raises(ValueError):

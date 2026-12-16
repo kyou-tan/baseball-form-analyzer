@@ -31,6 +31,8 @@ export interface MotionDef {
   sideLabel: string
   /** 1回分の数え方(球 / スイング) */
   repUnit: string
+  /** 数を数えるときの助数詞(3 球 / 3 回) */
+  repCounter: string
   /** 骨格の横向きの正の向きの名前(投球方向 / 投手方向) */
   directionLabel: string
   keyframes: Array<{ id: string; label: string }>

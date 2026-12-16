@@ -109,7 +109,7 @@ function checkCompare(def: MotionDef, c: any, reps: RepAnalysis[]) {
     close(ref[k].mean, v.mean, 1e-9, `お手本の平均 ${k}`)
     close(ref[k].sd, v.sd, 1e-9, `お手本の幅 ${k}`)
   }
-  const comps = compareFeatures(reps.map((r) => r.features), ref, correlations, def.features)
+  const comps = compareFeatures(reps.map((r) => r.features), ref, correlations, def.features, def.repCounter)
   expect(comps.map((x) => x.def.id)).toEqual(c.comparisons.map((x: any) => x.key))
   comps.forEach((x, i) => {
     const e = c.comparisons[i]

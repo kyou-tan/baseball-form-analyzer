@@ -8,7 +8,7 @@ import { loadReferenceSet } from '../analysis/references'
 import type { PoseExport } from '../pose/poseExport'
 import { parseAnalysisFile } from '../storage/analysisFile'
 import { listAnalyses } from '../storage/db'
-import { findByVideo, findImported } from '../storage/history'
+import { findByVideo, findImported, motionOf } from '../storage/history'
 import { readMp4Info } from '../video/mp4'
 import type { AppCtx, View } from './app'
 import { $, esc, fmt } from './common'
@@ -80,7 +80,7 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
     for (const r of root.querySelectorAll<HTMLInputElement>('input[name=motion]')) r.checked = r.value === s.motion.motion
     $(root, '#guide').innerHTML = GUIDE[s.motion.motion].map((x) => `<li>${x}</li>`).join('')
     const u = s.motion.repUnit
-    $(root, '#startNote').textContent = `動画全体を軽いモデルで走査して1${u === '球' ? '球' : '回'}ずつに分け、各${u}を精度の高いモデルで解析します(1${u === '球' ? '球' : '回'}あたり数十秒)`
+    $(root, '#startNote').textContent = `動画全体を軽いモデルで走査して1${s.motion.repCounter}ずつに分け、各${u}を精度の高いモデルで解析します(1${s.motion.repCounter}あたり数十秒)`
   }
   for (const r of root.querySelectorAll<HTMLInputElement>('input[name=motion]')) {
     r.addEventListener('change', () => {
@@ -163,7 +163,10 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
     const box = $(root, '#saved')
     box.hidden = !found
     if (!found) return
-    $(box, 'span').textContent = `この動画の解析が保存されています(${found.repCount} 球${found.pending ? `、残り ${found.pending} 球` : ''})。「解析を始める」は別の解析として最初から行います。`
+    const md = getMotion(motionOf(found))
+    const c = md.repCounter
+    $(box, 'span').textContent = `この動画の${md.label}の解析が保存されています(${found.repCount} ${c}${found.pending ? `、残り ${found.pending} ${c}` : ''})。` +
+      (md.motion === s.motion.motion ? '' : `開くと動作が${md.label}に切り替わります。`) + '「解析を始める」は別の解析として最初から行います。'
     $(box, 'button').onclick = async () => {
       try {
         await openSaved(s, found.id)

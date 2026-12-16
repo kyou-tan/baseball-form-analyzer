@@ -144,13 +144,13 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
     const out: string[] = []
     const nRef = s.reps.filter((r) => r.analysis?.shake.reference).length
     out.push(`<h2>結果(比較に使った${U}: ${usable.length} / ${s.reps.length})</h2>`)
-    if (nRef) out.push(`<p class="warn">揺れが大きい${U} ${nRef} 回を「参考値」として平均から外しました(${md.motion === 'pitching' ? '足上げ' : '足着地'}の前に軸足が動いた。手持ち撮影の揺れのおそれ)。</p>`)
+    if (nRef) out.push(`<p class="warn">揺れが大きい${U} ${nRef} ${md.repCounter}を「参考値」として平均から外しました(${md.motion === 'pitching' ? '足上げ' : '足着地'}の前に軸足が動いた。手持ち撮影の揺れのおそれ)。</p>`)
     if (!usable.length) {
       out.push(`<p class="err">比較に使える${U}がありません。</p>`)
       $(root, '#results').innerHTML = out.join('')
       return
     }
-    const comps = compareFeatures(usable.map((r) => r.analysis!.features), sel.stats, sel.correlations, s.motion.features)
+    const comps = compareFeatures(usable.map((r) => r.analysis!.features), sel.stats, sel.correlations, s.motion.features, s.motion.repCounter)
     const top = topItems(comps, CONFIG.compare.topN)
     highlight = [...new Set(top.flatMap((c) => c.def.joints))]
     const issues = comps.filter((c) => c.repeatIssue)
@@ -173,7 +173,7 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
     out.push(issues.length
       ? `<p class="note">${U}ごとのばらつきが、お手本の幅の ${cc.repeatSdRatio} 倍を超える指標。お手本との差より先に、毎回同じように動けているかを見てください。</p><ul>` +
         issues.map((c) => `<li>${esc(c.def.label)}${c.def.mode === 'reference' ? '(参考)' : ''}: ばらつき ${fmtUnit(c.ownSd, c.def.unit)} / お手本の幅 ${fmtUnit(c.refSd, c.def.unit)} ${esc(c.def.unit)}</li>`).join('') + '</ul>'
-      : `<p>なし${usable.length < 2 ? `(2${U === '球' ? '球' : '回'}以上で判定します)` : ''}</p>`)
+      : `<p>なし${usable.length < 2 ? `(2${md.repCounter}以上で判定します)` : ''}</p>`)
 
     out.push(`<h3>全指標</h3><div class="scroll"><table class="kv list"><tr><th>指標</th><th>あなた(平均 ± ばらつき)</th><th>お手本(平均・幅)</th><th>z</th><th>${md.speedLabel}との相関 r</th><th>判定</th></tr>`)
     for (const c of comps) {

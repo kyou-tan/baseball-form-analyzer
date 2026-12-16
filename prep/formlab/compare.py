@@ -129,7 +129,8 @@ def compare_features(rep_features: list[dict[str, float]], ref: dict[str, RefSta
     """球ごとの特徴量とお手本を比べ、優先順位の高い順に並べる(同点は特徴量の定義の順)。"""
     cc = cfg["compare"]
     out = []
-    for order, (k, (label, unit, mode)) in enumerate(get_motion(motion).features.items()):
+    spec = get_motion(motion)
+    for order, (k, (label, unit, mode)) in enumerate(spec.features.items()):
         vals = [f.get(k, math.nan) for f in rep_features]
         own_mean, own_sd, n = _nan_stats(vals, ddof=1)
         rs = ref[k]
@@ -139,7 +140,7 @@ def compare_features(rep_features: list[dict[str, float]], ref: dict[str, RefSta
         rankable = mode == "numeric" and math.isfinite(r) and abs(r) >= cc["min_abs_r"] and math.isfinite(z)
         notes = []
         if n < len(vals):
-            notes.append(f"{len(vals) - n}球で測れない")
+            notes.append(f"{len(vals) - n}{spec.rep_counter}で測れない")
         repeat = bool(math.isfinite(own_sd) and math.isfinite(rs.sd) and own_sd > cc["repeat_sd_ratio"] * rs.sd)
         out.append((order, FeatureComparison(
             key=k, label=label, unit=unit, mode=mode, own_values=vals, own_mean=own_mean, own_sd=own_sd,
