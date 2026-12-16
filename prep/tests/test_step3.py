@@ -58,6 +58,16 @@ def test_find_segments_two_reps_and_edges():
     assert [s.reason for s in segs if not s.accepted] == ["前に静止区間がない(動画の始め)", "後に静止区間がない(動画の終わり)"]
 
 
+def test_find_segments_accepts_rep_running_to_video_end():
+    # 投げ終わって止まらずに動き続けたまま動画が終わる(901.mp4 の形)。山から終わりまで 0.5 秒以上なら採用
+    t = np.arange(0, 6, 0.1)
+    act = _activity(t, [(3.0, 20)])
+    act[t > 3.5] = 4.0  # 投げたあとも静止の基準(中央値の2倍)を超えて動き続ける
+    segs, _ = find_segments(t, act, np.arange(len(t)), CONFIG)
+    assert [(round(t[s.peak], 1), s.accepted) for s in segs] == [(3.0, True)]
+    assert segs[0].end_frame == len(t) - 1
+
+
 def test_find_segments_merges_bursts_without_still_between():
     t = np.arange(0, 10, 0.1)
     act = _activity(t, [(4.0, 20), (4.4, 20)])  # 間は 0.5 秒の静止に満たない

@@ -170,6 +170,10 @@ def find_segments(t: np.ndarray, act: np.ndarray, frame: np.ndarray, cfg: dict,
         peak = i0 + int(np.nanargmax(act[i0 : i1 + 1]))
         ratio = float(act[peak] / med)
         prev_kind, next_kind = settled(k, -1), settled(k + 1, +1)
+        # 投げ終わって止まらないまま動画が終わっても、山から動画の終わりまで十分あれば1球とみなす
+        # (2026-12-17 ステップ6。見失ったまま終わる場合は lost なので対象外)
+        if next_kind == "edge" and t[n - 1] - t[peak] >= sc["end_edge_min_tail_sec"] - 1e-9:
+            next_kind = "still"
         if prev_kind != "still":
             reason = "前に静止区間がない(" + ("動画の始め" if prev_kind == "edge" else "見失った区間の後") + ")"
         elif next_kind != "still":

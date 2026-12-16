@@ -167,6 +167,16 @@ describe('分割・キーフレームの部品', () => {
     expect(segments.filter((s) => s.accepted).map((s) => [s.startFrame, s.endFrame])).toEqual([[360, 468]])
     expect(segments.find((s) => !s.accepted)?.reason).toContain('動画の終わり')
   })
+  it('投げ終わって止まらないまま動画が終わっても、山から終わりまで 0.5 秒以上あれば採用する', () => {
+    const n = 80
+    const t = range(n, (i) => i * 0.1)
+    const act = range(n, (i) => (i < 50 ? 1 : i < 55 ? 100 : 4)) // 山のあとも静止の基準(中央値の2倍)を超えて動き続ける
+    const { segments } = findSegments(t, act, range(n, (i) => i))
+    expect(segments.map((s) => [s.startFrame, s.endFrame, s.accepted])).toEqual([[50, 79, true]])
+    // 山から終わりまで 0.5 秒に満たなければ、これまでどおり外す
+    const short = findSegments(t.slice(0, 54), act.slice(0, 54), range(54, (i) => i)).segments // 山 5.0 秒、終わり 5.3 秒
+    expect(short.map((s) => [s.accepted, s.reason])).toEqual([[false, '後に静止区間がない(動画の終わり)']])
+  })
   it('速度(中心差分)と、低い方の点', () => {
     const v = velocity({ x: [0, 1, 4], y: [0, 0, 0] }, [0, 1, 2])
     expect(Array.from(v.x)).toEqual([1, 2, 3])

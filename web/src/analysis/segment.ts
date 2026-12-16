@@ -7,6 +7,7 @@
 //   4. 静止区間 = 動きが「中央値 × quietFactor」未満の状態が stillSec 以上続くところ(短い欠けははさんでよい)
 //   5. 動きが「中央値 × activeFactor」を超えたところを候補にし、前後の静止区間で区切る
 //   6. 前後に静止区間がない候補・山が低い候補・体の大きさが違う候補(カメラに近づく歩き)を外す
+//      (後ろが動画の終わりでも、山から終わりまで endEdgeMinTailSec 以上あれば採用する)
 
 import { CONFIG } from './config'
 import { trunkLength } from './normalize'
@@ -179,7 +180,10 @@ export function findSegments(
     const peak = nanArgmax(act, i0, i1 + 1)!
     const ratio = act[peak] / med
     const prevKind = settled(k, -1)
-    const nextKind = settled(k + 1, +1)
+    let nextKind = settled(k + 1, +1)
+    // 投げ終わって止まらないまま動画が終わっても、山から動画の終わりまで十分あれば1球とみなす
+    // (2026-12-17 ステップ6。見失ったまま終わる場合は lost なので対象外)
+    if (nextKind === 'edge' && t[n - 1] - t[peak] >= sc.endEdgeMinTailSec - 1e-9) nextKind = 'still'
     let reason = ''
     if (prevKind !== 'still') reason = `前に静止区間がない(${prevKind === 'edge' ? '動画の始め' : '見失った区間の後'})`
     else if (nextKind !== 'still') reason = `後に静止区間がない(${nextKind === 'edge' ? '動画の終わり' : '見失った区間の前'})`
