@@ -182,9 +182,11 @@ export function mountHome(root: HTMLElement, ctx: AppCtx): View {
     if (!offlineSupported()) return void (box.textContent = 'このアドレス(http)ではオフラインで使えません。公開した URL(https)か localhost で開いてください。')
     const [app, models] = await Promise.all([appCached(), modelsCached()])
     if (left) return
-    box.textContent = `アプリとお手本データ: ${app ? '保存済み' : import.meta.env.PROD ? '保存中(少し待ってから開き直してください)' : '開発中は保存しません'} / 姿勢推定モデル: ${models ? '保存済み' : '未保存'}` +
+    box.textContent = `アプリとお手本データ: ${app ? '保存済み' : import.meta.env.PROD ? '保存中…(ずっと変わらないときは、このブラウザではオフラインで使えません)' : '開発中は保存しません'} / 姿勢推定モデル: ${models ? '保存済み' : '未保存'}` +
       (app && models ? '。通信がなくても使えます。' : '')
     $(root, '#download').hidden = models
+    // 初回は保存が終わるまで少しかかるので、終わったら表示を直す
+    if (!app && import.meta.env.PROD) void navigator.serviceWorker.ready.then(() => (left ? undefined : renderOffline()))
   }
 
   $(root, '#download').addEventListener('click', async () => {
