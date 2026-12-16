@@ -2,7 +2,8 @@
 
 Web 側の正本は web/src/motions/<動作>.json(名前・単位・扱い)。ここはそれと同じ内容を Python で持つ。
 キーフレームの名前は OBP・お手本データのイベント名にそろえる(投球: peak_knee_height・foot_plant・ball_release、
-打撃: foot_plant・impact。打撃の impact は OBP の contact)。
+打撃: foot_plant・impact。打撃の foot_plant は OBP の接地(fp_10)、impact はアプリと同じ検出ルールを OBP に当てた時刻。
+選手 JSON の foot_plant_event・impact_event を参照)。
 """
 
 from __future__ import annotations

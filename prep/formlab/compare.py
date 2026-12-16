@@ -189,6 +189,11 @@ def load_player(path: str | Path, motion: str | MotionSpec = "pitching") -> Play
     scale = float(data["trunk_length_m"])
     norm = (xy - hip_mid(xy)[:, None, :]) / scale
     events = {k: (None if v is None else v / 1000) for k, v in data["events_ms"].items()}
+    # 足着地は選手 JSON の foot_plant_event のイベント(打撃は接地 foot_contact。2026-12-17 ステップ8のレビュー:
+    # 以前は events_ms の foot_plant(打撃では体重 100%)をそのまま使い、特徴量の足着地と食い違っていた)
+    fp_event = data.get("foot_plant_event", "foot_plant")
+    if fp_event != "foot_plant":
+        events["foot_plant"] = events.get(fp_event)
     return PlayerMotion(data["id"], t, norm, events, get_motion(motion).key_events)
 
 

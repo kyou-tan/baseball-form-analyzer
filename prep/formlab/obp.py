@@ -21,6 +21,10 @@ OBP の座標(公式 README「Global Coordinate System」): +x が二塁→本�
 投球と同じ (x, −z) の正射影になる(右打者の胸は −y を向くので、−y 側から +y を見ると +x が右)。
 打撃の点の名前は解剖学的な左右(lsjc, right_hip …)なので、右打者はそのまま、左打者は左右の名前を入れ替えて
 (前 = 投手側の足が MediaPipe の左になる)y の符号を反転する。
+打撃のインパクト(2026-12-17 ステップ8のレビュー): OBP のコンタクト(contact_time)はそのまま "contact" に置き、
+お手本の "impact" は、アプリと同じ検出ルール(肩の見かけの幅。rule_impact)を OBP の座標に当てて決める
+(cfg["obp"]["impact_event_batting"])。自分の動画の検出はコンタクトより約 25ms 早く出るので、お手本だけコンタクトを
+使うと、インパクトの時点の角度に系統的な差が出るため。
 """
 
 from __future__ import annotations
@@ -287,6 +291,10 @@ class PreparedPitch:
     scale_m: float  # スケール(3D の体幹長、m)
     index: dict[str, int | None]  # イベント → 120Hz の添字
     features: dict[str, float]
+    # 選手 JSON に書くイベント(秒)。投球は元のイベントのまま。打撃は "impact" にアプリの検出ルールの時刻を足す
+    events: dict[str, float | None] = field(default_factory=dict)
+    # 打撃の "impact" の出どころ: "rule"(アプリと同じ検出ルール)/ "contact"(OBP のコンタクト)/ None(なし)
+    impact_source: str | None = None
 
 
 def as_pose_data(t: np.ndarray, xy_px: np.ndarray) -> "PoseData":
@@ -335,14 +343,47 @@ def prepare_pitch(p: "ObpPitch | ObpSwing", cfg: dict, smooth: bool | None = Non
     xy_m = px / oc["px_per_scale"] * scale_m
     xy = normalize(px, oc["px_per_scale"], direction=1)
     index = {k: nearest_index(t, v) for k, v in p.events.items()}
+    events = dict(p.events)
+    source = None
     if motion == "pitching":
         feats = pitching_features(xy, t, index.get(oc["foot_plant_event"]), index.get("ball_release"))
     elif motion == "batting":
+        fp = index.get(oc["foot_plant_event_batting"])
+        imp, source = batting_impact(xy, t, fp, index.get("contact"), cfg)
+        index["impact"] = imp
+        events["impact"] = None if imp is None else (float(t[imp]) if source == "rule" else p.events["contact"])
         # 頭の移動量は OBP に頭の点がないので NaN(参考の指標)
-        feats = batting_features(xy, t, index.get(oc["foot_plant_event_batting"]), index.get("impact"))
+        feats = batting_features(xy, t, fp, imp)
     else:
         raise ValueError(f"motion が不明です: {motion}")
-    return PreparedPitch(p, t, xy_m, xy, scale_m, index, feats)
+    return PreparedPitch(p, t, xy_m, xy, scale_m, index, feats, events, source)
+
+
+def rule_impact(xy: np.ndarray, foot_plant: int | None, cfg: dict, hz: float) -> int | None:
+    """アプリと同じインパクトの検出ルール(formlab/keyframes.py の detect_keyframes と同じ窓)を、足着地 foot_plant
+    (添字)から当てる。xy は 120Hz・平滑化済みの座標。見つからなければ None。"""
+    from .keyframes import shoulder_turn
+
+    if foot_plant is None:
+        return None
+    kc = cfg["keyframes"]
+    win_end = min(len(xy), foot_plant + int(round(kc["release_search_sec"] * hz)) + 1)
+    return shoulder_turn(xy, foot_plant, win_end, int(round(kc["impact_max_search_sec"] * hz)), kc["impact_shoulder_ratio"])
+
+
+def batting_impact(xy: np.ndarray, t: np.ndarray, foot_plant: int | None, contact: int | None,
+                   cfg: dict) -> tuple[int | None, str | None]:
+    """お手本の打撃のインパクト(添字, 出どころ)。cfg["obp"]["impact_event_batting"] が "rule" なら、足着地から
+    アプリの検出ルールを当て、見つからなければ OBP のコンタクト。"contact" なら OBP のコンタクトだけ。"""
+    mode = cfg["obp"]["impact_event_batting"]
+    if mode == "rule":
+        hz = 1 / float(np.median(np.diff(t)))
+        imp = rule_impact(xy, foot_plant, cfg, hz)
+        if imp is not None:
+            return imp, "rule"
+    elif mode != "contact":
+        raise ValueError(f"impact_event_batting が不明です: {mode!r}")
+    return (contact, "contact") if contact is not None else (None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -365,11 +406,12 @@ HITTING_LANDMARK_TO_MP: dict[str, int] = {
 }
 _SWAP = {L_SHOULDER: R_SHOULDER, L_ELBOW: R_ELBOW, L_WRIST: R_WRIST, L_HIP: R_HIP, L_KNEE: R_KNEE, L_ANKLE: R_ANKLE}
 _SWAP.update({v: k for k, v in list(_SWAP.items())})
-# OBP 打撃のイベントの列 → 選手 JSON の名前(公式 README: 前足の接地 = 体重の 10%、足着地 = 100%、コンタクト)
+# OBP 打撃のイベントの列 → 選手 JSON の名前(公式 README: 前足の接地 = 体重の 10%、足着地 = 100%、コンタクト)。
+# お手本の "impact" はここでは作らず、prepare_pitch で検出ルールから決める(batting_impact)
 HITTING_EVENT_COLUMNS: dict[str, str] = {
     "foot_contact": "fp_10_time",
     "foot_plant": "fp_100_time",
-    "impact": "contact_time",
+    "contact": "contact_time",
 }
 LB_TO_KG = 0.45359237
 IN_TO_M = 0.0254
@@ -415,7 +457,7 @@ class ObpSwing:
 def drop_inconsistent_hitting_events(events: dict[str, float | None]) -> dict[str, float | None]:
     """コンタクトより後に記録された接地・足着地を、イベントなし(None)にする(投球の drop_inconsistent_events と同じ考え)。"""
     out = dict(events)
-    imp = out.get("impact")
+    imp = out.get("contact")
     if imp is not None:
         for k in ("foot_contact", "foot_plant"):
             if out.get(k) is not None and out[k] >= imp:
@@ -458,9 +500,9 @@ def load_swings(raw_dir: str | Path) -> list[ObpSwing]:
 def representative_swing(swings: list[ObpSwing], foot_plant_event: str = "foot_plant") -> ObpSwing:
     """選手の代表スイング: バットスピードがその選手の中央値に最も近い1スイング(投球の代表球と同じ考え)。
 
-    足着地(foot_plant_event)とインパクトのイベントがあるスイングから選ぶ。なければ全スイングから選ぶ。
+    足着地(foot_plant_event)とコンタクトのイベントがあるスイングから選ぶ。なければ全スイングから選ぶ。
     """
-    usable = [s for s in swings if s.events.get(foot_plant_event) is not None and s.events.get("impact") is not None]
+    usable = [s for s in swings if s.events.get(foot_plant_event) is not None and s.events.get("contact") is not None]
     pool = usable or swings
     med = float(np.median([s.speed_mph for s in pool]))
     return min(pool, key=lambda s: abs(s.speed_mph - med))

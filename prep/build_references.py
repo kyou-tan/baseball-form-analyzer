@@ -123,7 +123,7 @@ def player_json(pid: str, pp: obp.PreparedPitch, cfg: dict, motion: str = "pitch
             if math.isfinite(x) and math.isfinite(y):
                 pts[name] = [round(float(x), digits), round(float(y), digits)]
         frames.append({"t_ms": round(float(t) * 1000, 1), "pts": pts})
-    events_ms = {k: (None if v is None else round(v * 1000, 1)) for k, v in p.events.items()}
+    events_ms = {k: (None if v is None else round(v * 1000, 1)) for k, v in pp.events.items()}
     head = {"id": pid, "obp_user": p.user}
     if motion == "pitching":
         head.update(session_pitch=p.session_pitch, fps=oc["out_hz"], throws=p.throws)
@@ -137,6 +137,8 @@ def player_json(pid: str, pp: obp.PreparedPitch, cfg: dict, motion: str = "pitch
         "mass_kg": round(p.mass_kg, 2),
         "trunk_length_m": round(pp.scale_m, 4),
         "foot_plant_event": foot_plant_event(cfg, motion),
+        # 打撃の events_ms.impact の出どころ("rule" = アプリと同じ検出ルール、"contact" = OBP のコンタクト)
+        **({"impact_event": pp.impact_source} if motion == "batting" else {}),
         "events_ms": events_ms,
         "features": {k: _num(v, 4) for k, v in pp.features.items()},
         "frames": frames,
@@ -290,10 +292,21 @@ def check_batting(cfg: dict, index: list[dict], correlations: dict, by_user: dic
     pps = [pp for v in by_user.values() for pp in v]
     print(f"スイング {len(pps)}・選手 {len(index)}(右打ち {sum(e['bats'] == 'R' for e in index)}・"
           f"左打ち {sum(e['bats'] == 'L' for e in index)} は左右反転)")
-    for ev in ("foot_contact", "foot_plant", "impact"):
+    for ev in ("foot_contact", "foot_plant", "contact"):
         miss = [pp.pitch.session_swing for pp in pps if pp.pitch.events[ev] is None]
         print(f"  {ev} のイベントがないスイング {len(miss)}"
-              + ("(コンタクトより後に記録された足着地を含む)" if ev != "impact" else ""))
+              + ("(コンタクトより後に記録された足着地を含む)" if ev != "contact" else ""))
+    src = [pp.impact_source for pp in pps]
+    print(f"お手本のインパクト({cfg['obp']['impact_event_batting']}): 検出ルール {src.count('rule')}・"
+          f"コンタクトで代用 {src.count('contact')}・なし {src.count(None)}")
+    # インパクトの時点の違いが特徴量に与える差(検出ルール − コンタクト、ルールで決めたスイングだけ)
+    from formlab.angles import front_knee_angle, trunk_tilt
+    for name, fn in (("体幹の傾き", trunk_tilt), ("前足の膝角度", front_knee_angle)):
+        d = [fn(pp.xy)[pp.index["impact"]] - fn(pp.xy)[pp.index["contact"]] for pp in pps
+             if pp.impact_source == "rule" and pp.index.get("contact") is not None]
+        if d:
+            print(f"  {name}(インパクト)の差 検出ルール − コンタクト: 中央値 {np.median(d):+.2f}°"
+                  f"(10〜90% {np.percentile(d, 10):+.2f}〜{np.percentile(d, 90):+.2f}、n={len(d)})")
     print(f"代表スイングに足着地がない選手: {[e['id'] for e in index if e['features']['stride_length@foot_plant'] is None]}")
     hs = np.array([e["height_m"] for e in index]) * 100
     ws = np.array([e["mass_kg"] for e in index])
@@ -330,19 +343,19 @@ def check_batting(cfg: dict, index: list[dict], correlations: dict, by_user: dic
             for name, key in (("足着地 − 接地(fp_10)", "foot_contact"), ("足着地 − 足着地(fp_100)", "foot_plant")):
                 if ev[key] is not None:
                     diffs[name].append((pp.t[kf.foot_plant] - ev[key]) * 1000)
-        if ev["impact"] is None:
+        if ev["contact"] is None:
             continue
         if kf.impact is not None:
-            diffs["インパクト(自分の足着地から)− コンタクト"].append((pp.t[kf.impact] - ev["impact"]) * 1000)
+            diffs["インパクト(自分の足着地から)− コンタクト"].append((pp.t[kf.impact] - ev["contact"]) * 1000)
         fp = pp.index[fp_ev]
         if fp is not None:
             win_end = min(len(pp.t), fp + int(round(kc["release_search_sec"] * cfg["obp"]["out_hz"])) + 1)
             imp = shoulder_turn(pp.xy, fp, win_end, int(round(kc["impact_max_search_sec"] * cfg["obp"]["out_hz"])),
                                 kc["impact_shoulder_ratio"])
             if imp is not None:
-                diffs["インパクト(OBP の足着地から)− コンタクト"].append((pp.t[imp] - ev["impact"]) * 1000)
+                diffs["インパクト(OBP の足着地から)− コンタクト"].append((pp.t[imp] - ev["contact"]) * 1000)
         if kf.anchor is not None:
-            diffs["両手首の速さ最大 − コンタクト"].append((pp.t[kf.anchor] - ev["impact"]) * 1000)
+            diffs["両手首の速さ最大 − コンタクト"].append((pp.t[kf.anchor] - ev["contact"]) * 1000)
     print(f"アプリの検出ルールと OBP のイベントの差(ms、検出 − OBP。基準 ±{tol:.1f}ms = 30fps で ±2コマ):")
     for k, d in diffs.items():
         a = np.array(d)
@@ -356,7 +369,7 @@ def check_batting(cfg: dict, index: list[dict], correlations: dict, by_user: dic
     for ratio in (0.3, 0.4, 0.5, 0.6, 0.7):
         d = []
         for pp in pps:
-            fp, ev = pp.index[fp_ev], pp.pitch.events["impact"]
+            fp, ev = pp.index[fp_ev], pp.pitch.events["contact"]
             if fp is None or ev is None:
                 continue
             win_end = min(len(pp.t), fp + int(round(kc["release_search_sec"] * cfg["obp"]["out_hz"])) + 1)

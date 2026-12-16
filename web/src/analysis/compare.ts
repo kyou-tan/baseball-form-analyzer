@@ -57,6 +57,10 @@ export interface PlayerJson {
   height_m: number
   mass_kg: number
   trunk_length_m: number
+  /** 足着地に使うイベントの名前(投球は foot_plant、打撃は接地 foot_contact) */
+  foot_plant_event?: string
+  /** 打撃の events_ms.impact の出どころ(rule = アプリと同じ検出ルール、contact = OBP のコンタクト) */
+  impact_event?: 'rule' | 'contact' | null
   events_ms: Record<string, number | null>
   frames: Array<{ t_ms: number; pts: Record<string, [number, number]> }>
 }
@@ -221,6 +225,10 @@ export function loadPlayer(data: PlayerJson, motion: MotionKind = 'pitching'): P
   }
   const events: Record<string, number | null> = {}
   for (const [k, v] of Object.entries(data.events_ms)) events[k] = v === null ? null : v / 1000
+  // 足着地は foot_plant_event のイベント(打撃は接地。2026-12-17 ステップ8のレビュー: 以前は events_ms の
+  // foot_plant(打撃では体重 100%)をそのまま使い、特徴量の足着地と食い違っていた)。Python の load_player と同じ
+  const fpEvent = data.foot_plant_event ?? 'foot_plant'
+  if (fpEvent !== 'foot_plant') events.foot_plant = events[fpEvent] ?? null
   return { id: data.id, t, xy, events, keyEvents: keyEvents(motion) }
 }
 

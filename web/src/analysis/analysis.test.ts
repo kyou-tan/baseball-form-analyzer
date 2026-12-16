@@ -8,6 +8,7 @@ import {
   bodyDistance,
   commonKnots,
   compareFeatures,
+  loadPlayer,
   meanMotion,
   phaseDifferences,
   piecewiseTime,
@@ -17,6 +18,7 @@ import {
   topItems,
   type Correlations,
   type IndexEntry,
+  type PlayerJson,
   type PlayerMotion,
   type RefStat,
 } from './compare'
@@ -366,6 +368,17 @@ describe('打撃の特徴量・インパクト(ステップ8)', () => {
     expect(headMove(px, 120, 1, [0, 10], 35)).toBeCloseTo(0.5, 12)
     expect(headMove(px, 120, -1, [0, 10], 35)).toBeCloseTo(-0.5, 12)
     expect(headMove(px, 120, 1, [0, 10], null)).toBeNaN()
+  })
+  it('選手 JSON の読み込み: 足着地は foot_plant_event のイベント(打撃は接地。ステップ8のレビュー)', () => {
+    const frames = [0, 1, 2].map((i) => ({ t_ms: i * 10, pts: { left_hip: [0.1, 0] as [number, number], right_hip: [-0.1, 0] as [number, number] } }))
+    const base = { id: 'b_0001', fps: 120, speed_mph: 70, height_m: 1.8, mass_kg: 80, trunk_length_m: 0.5, frames }
+    const events_ms = { foot_contact: 1500, foot_plant: 1550, contact: 1700, impact: 1675 }
+    const bat = loadPlayer({ ...base, foot_plant_event: 'foot_contact', impact_event: 'rule', events_ms } as PlayerJson, 'batting')
+    expect(bat.events.foot_plant).toBeCloseTo(1.5, 12)
+    expect(bat.events.impact).toBeCloseTo(1.675, 12)
+    // foot_plant_event がない(古い形式)か foot_plant なら、そのまま
+    expect(loadPlayer({ ...base, events_ms } as PlayerJson, 'batting').events.foot_plant).toBeCloseTo(1.55, 12)
+    expect(loadPlayer({ ...base, foot_plant_event: 'foot_plant', events_ms } as PlayerJson).events.foot_plant).toBeCloseTo(1.55, 12)
   })
   it('肩の幅: 探す範囲の後半で幅が負になっても、範囲の最初の向きで符号を決める', () => {
     const xy = emptyPts(60)

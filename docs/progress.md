@@ -3,8 +3,8 @@
 セッションの終わりにClaudeが更新し、次のセッションの最初に読む。
 
 ## 現在
-- 現在のステップ: **8(打撃対応)実装済み・Opus でのレビュー待ち**(2026-12-17)。MVP はステップ8まで
-- 次は **ステップ8のレビュー**(`/model opus`)、その後スマホでの素振りの確認と公開(push は利用者の承認を得てから)
+- 現在のステップ: **8(打撃対応)実装・Opus でのレビュー済み**(2026-12-17)。MVP はステップ8まで
+- 次は **スマホでの素振りの確認**と公開(push は利用者の承認を得てから)。その後ステップ9(拡張、推奨 opus)
 
 ## 終わった作業
 - 要件定義・設計書の確定(docs/requirements.md)
@@ -152,12 +152,13 @@
   - Python と TS の突き合わせ(投球5球・打撃3スイング)が一致。テスト Web 98件・pytest 111件、`npm run build` 成功
   - PC のアプリ内ブラウザ(開発サーバー、仮の身長・体重)で 890.mp4 を打撃として解析: 1段目で3スイング、2段目 3スイングで約1分。足着地・インパクトは #1883/#1906・#2759/#2783・#3680/#3704(3つ目は1段目の範囲の始めが #3444 で書き出し済みの JSON(#3432〜)と違い、足着地が1コマ遅い)。揺れ 0.035〜0.049 で全部「通常」。途中で読み込み直しても、同じ動画を選んで続きから解析できた。比較画面で「まず見るべき点」の代わりに理由、マシン打撃との条件の違いの注記、全指標・スイングごとの値・区間の差、同期再生(並べる表示で「→ 投手方向」)を確認。ホームの一覧に動作が出る
 
+- ステップ8のレビュー(2026-12-17、Opus): 完了条件は満たしている。見つけた2点を直した(decisions.md): ①お手本の足着地を、選手 JSON の `foot_plant_event`(打撃は接地 fp_10)で読むようにした(以前は体重 100% の時刻で時間合わせをしていて、約44ms ずれていた) ②打撃のお手本のインパクトを、OBP のコンタクトからアプリと同じ検出ルールの時刻に変えた(利用者が承認。コンタクトのままだと体幹の傾き +2.6°・膝 −4.7° の偏り)。打撃のお手本と突き合わせの期待値を作り直した(投球のお手本は変わらない)。テスト Web 99件・pytest 113件、`npm run build` 成功。PC のアプリ内ブラウザで保存済みの 890(打撃)の比較画面が開くことを確認。細かい点(動画登録の「保存された解析があります」が打撃でも「球」、投球の比較画面の「揺れが大きい球 N 回」)は残した
+
 ## 残りの作業(現在のステップ)
-- Opus でのレビュー(完了条件・検証基準の確認)
 - スマホ(AQUOS sense10)で素振りを撮って解析 → 比較できるかの確認。公開(push)は利用者の承認を得てから
 
 ## 次にやること
-- ステップ8のレビューは `/clear` か新しいセッションで、`/model opus` で行う。その後ステップ9(拡張、推奨 opus)
+- スマホで素振りを確認し、公開(push は利用者の承認を得てから)。その後ステップ9(拡張、推奨 opus)は `/clear` か新しいセッションで、`/model opus` で始める
 - 打撃のお手本を作り直すとき(prep フォルダで): `.venv\Scripts\python build_references.py --motion batting --check --plots`(確認だけ)、`.venv\Scripts\python build_references.py --motion batting`(書き出し)。元データがなければ、リポジトリのルートで次を実行して `prep/data/raw/obp/hitting/` に置く:
   - `gh release download dataset-v1 -R drivelineresearch/openbiomechanics -p hitting_landmarks.zip -D prep\data\raw\obp\hitting`
   - `metadata.csv`・`poi_metrics.csv` は `gh api repos/drivelineresearch/openbiomechanics/contents/baseball_hitting/data/<ファイル> -H "Accept: application/vnd.github.raw"` で取る(poi は `poi/poi_metrics.csv`)

@@ -117,6 +117,11 @@ CONFIG: dict = {
         # アプリの検出ルール(足が地面近くで止まる瞬間。OBP は足首で代用)との差が fp_10 は中央値 +14ms・±66.7ms 以内 87%、
         # fp_100 は −39ms・70%(build_references.py --motion batting --check)。素振りはつま先から着くので接地に近い
         "foot_plant_event_batting": "foot_contact",
+        # 打撃のお手本のインパクト: "rule" = アプリと同じ検出ルール(肩の見かけの幅)を OBP の座標に足着地(上の fp_10)
+        # から当てた時刻(見つからないスイングは OBP のコンタクト)、"contact" = OBP のコンタクト(contact_time)。
+        # 2026-12-17 ステップ8のレビュー: 検出ルールはコンタクトより中央値 −25ms で、お手本だけコンタクトにすると、自分と
+        # お手本で測る時点がずれて、体幹の傾き(インパクト)が約 +2.6°・前足の膝角度が約 −4.7° 偏った(OBP 632 スイング)
+        "impact_event_batting": "rule",
     },
     # 自分とお手本の比較(formlab/compare.py・formlab/dtw.py・compare_reps.py)。ステップ5、すべて仮置き
     "compare": {
