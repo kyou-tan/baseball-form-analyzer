@@ -4,7 +4,7 @@
 // アプリの中でも、推定結果をいったん PoseExport にしてからこの関数で読む(Python と同じ丸めの値で計算するため)。
 
 import { POSE_EXPORT_FORMAT, type PoseExport } from '../pose/poseExport'
-import { emptyPts, N_POINTS, type Pts } from './points'
+import { emptyPts, emptyPts3, N_POINTS, type Pts, type Pts3 } from './points'
 import { interp } from './stats'
 
 export interface PoseData {
@@ -18,6 +18,8 @@ export interface PoseData {
   xy: Pts
   /** visibility(点ごと)。人なし・取りこぼしは 0 */
   vis: Float64Array[]
+  /** 3D ワールド座標(m。x 右・y 下・z 奥、腰の中点が原点)。人なしは NaN(ステップ9の骨盤・肩の開きに使う) */
+  world: Pts3
   detected: Uint8Array
   width: number
   height: number
@@ -47,6 +49,7 @@ export function parsePose(data: PoseExport): PoseData {
 
   const tFile = new Float64Array(n).fill(NaN)
   const xy = emptyPts(n)
+  const world = emptyPts3(n)
   const vis = Array.from({ length: N_POINTS }, () => new Float64Array(n))
   const detected = new Uint8Array(n)
   for (const fr of data.frames) {
@@ -62,6 +65,14 @@ export function parsePose(data: PoseExport): PoseData {
         xy.x[j][k] = p[0] * w
         xy.y[j][k] = p[1] * h
         vis[j][k] = Number.isFinite(p[3]) ? p[3] : 0
+      }
+    }
+    if (fr.world) {
+      for (let j = 0; j < N_POINTS; j++) {
+        const p = fr.world[j]
+        world.x[j][k] = p[0]
+        world.y[j][k] = p[1]
+        world.z[j][k] = p[2]
       }
     }
   }
@@ -93,6 +104,7 @@ export function parsePose(data: PoseExport): PoseData {
     tReal,
     xy,
     vis,
+    world,
     detected,
     width: w,
     height: h,

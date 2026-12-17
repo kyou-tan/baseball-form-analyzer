@@ -23,6 +23,9 @@
     { "id": "front_knee_angle@impact", "label": "前足の膝角度(インパクト)", "unit": "度", "mode": "numeric", "joints": [23, 25, 27] },
     { "id": "trunk_tilt@impact", "label": "体幹の傾き(インパクト、投手方向が正)", "unit": "度", "mode": "numeric", "joints": [11, 12, 23, 24] },
     { "id": "head_move", "label": "頭の移動量(構え〜インパクト、投手方向が正)", "unit": "体幹長比", "mode": "reference", "joints": [0] },
-    { "id": "foot_plant_to_impact_ms", "label": "足着地からインパクトまでの時間", "unit": "ms", "mode": "reference", "joints": [] }
+    { "id": "foot_plant_to_impact_ms", "label": "足着地からインパクトまでの時間", "unit": "ms", "mode": "reference", "joints": [] },
+    { "id": "pelvis_rotation@foot_plant", "label": "骨盤の開き(足着地、3D 推定)", "unit": "度", "mode": "reference", "joints": [23, 24] },
+    { "id": "shoulder_rotation@foot_plant", "label": "肩の開き(足着地、3D 推定)", "unit": "度", "mode": "reference", "joints": [11, 12] },
+    { "id": "hip_shoulder_separation@foot_plant", "label": "骨盤と肩の捻じれ(足着地、3D 推定)", "unit": "度", "mode": "reference", "joints": [11, 12, 23, 24] }
   ]
 }

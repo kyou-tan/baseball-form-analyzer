@@ -13,6 +13,7 @@ import numpy as np
 
 from .angles import elbow_angle, elbow_height, front_knee_angle, trunk_tilt
 from .pose_io import L_ANKLE, NOSE, R_ANKLE
+from .rotation3d import ROTATION_FEATURES
 
 # 投球の特徴量の一覧: 名前 → (日本語の名前, 単位, 扱い)。扱いは設計書の表(numeric = 数値比較、reference = 参考)
 PITCHING_FEATURES: dict[str, tuple[str, str, str]] = {
@@ -27,6 +28,8 @@ PITCHING_FEATURES: dict[str, tuple[str, str, str]] = {
     "elbow_angle@ball_release": ("投げ腕の肘角度(リリース)", "度", "reference"),
     "elbow_height@foot_plant": ("肘の高さ(足着地、肩より下が正)", "体幹長比", "reference"),
     "elbow_height@ball_release": ("肘の高さ(リリース、肩より下が正)", "体幹長比", "reference"),
+    # 3D 座標での骨盤・肩の開きと捻じれ(2026-12-18 ステップ9。formlab/rotation3d.py)。正しさを確かめられないので参考
+    **ROTATION_FEATURES,
 }
 
 # 打撃(素振り)の特徴量(設計書「比較する特徴量」の打撃の5つ。2026-12-17 ステップ8)。
@@ -39,6 +42,7 @@ BATTING_FEATURES: dict[str, tuple[str, str, str]] = {
     "trunk_tilt@impact": ("体幹の傾き(インパクト、投手方向が正)", "度", "numeric"),
     "head_move": ("頭の移動量(構え〜インパクト、投手方向が正)", "体幹長比", "reference"),
     "foot_plant_to_impact_ms": ("足着地からインパクトまでの時間", "ms", "reference"),
+    **ROTATION_FEATURES,
 }
 
 
@@ -53,10 +57,15 @@ def _at(series: np.ndarray, i: int | None) -> float:
     return float(series[i])
 
 
-def pitching_features(xy: np.ndarray, t: np.ndarray, foot_plant: int | None, ball_release: int | None) -> dict[str, float]:
+def _no_rotation() -> dict[str, float]:
+    return {k: float("nan") for k in ROTATION_FEATURES}
+
+
+def pitching_features(xy: np.ndarray, t: np.ndarray, foot_plant: int | None, ball_release: int | None,
+                      rotation: dict[str, float] | None = None) -> dict[str, float]:
     """投球の特徴量。xy: (n, 33, 2) 正規化済み、t: (n,) 実時間(秒)、foot_plant・ball_release: 添字(なければ None)。
 
-    求められない値は NaN。
+    rotation は 3D の特徴量(rotation3d.rotation_features。3D 座標がなければ省く → NaN)。求められない値は NaN。
     """
     knee = front_knee_angle(xy)
     tilt = trunk_tilt(xy)
@@ -78,15 +87,16 @@ def pitching_features(xy: np.ndarray, t: np.ndarray, foot_plant: int | None, bal
     out["foot_plant_to_release_ms"] = (
         (float(t[br]) - float(t[fp])) * 1000 if fp is not None and br is not None else float("nan")
     )
+    out.update(rotation or _no_rotation())
     return {k: out[k] for k in PITCHING_FEATURES}
 
 
 def batting_features(xy: np.ndarray, t: np.ndarray, foot_plant: int | None, impact: int | None,
-                     head: float = float("nan")) -> dict[str, float]:
+                     head: float = float("nan"), rotation: dict[str, float] | None = None) -> dict[str, float]:
     """打撃の特徴量。xy: (n, 33, 2) 正規化済み、t: (n,) 実時間(秒)、foot_plant・impact: 添字(なければ None)。
 
     head は頭の移動量(head_move で別に求める。正規化の座標は腰の中点が原点なので、ここでは測れない)。
-    求められない値は NaN。
+    rotation は 3D の特徴量(投球と同じ)。求められない値は NaN。
     """
     fp, imp = foot_plant, impact
     out = {
@@ -96,6 +106,7 @@ def batting_features(xy: np.ndarray, t: np.ndarray, foot_plant: int | None, impa
         "head_move": float(head),
         "foot_plant_to_impact_ms": (float(t[imp]) - float(t[fp])) * 1000 if fp is not None and imp is not None else float("nan"),
     }
+    out.update(rotation or _no_rotation())
     return {k: out[k] for k in BATTING_FEATURES}
 
 

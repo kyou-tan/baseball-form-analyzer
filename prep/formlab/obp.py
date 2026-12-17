@@ -331,6 +331,7 @@ def prepare_pitch(p: "ObpPitch | ObpSwing", cfg: dict, smooth: bool | None = Non
         smooth = bool(cfg["obp"]["smooth"])
     from .features import batting_features, pitching_features
     from .normalize import normalize
+    from .rotation3d import clean_world, rotation_features
     from .smoothing import clean_points
 
     oc = cfg["obp"]
@@ -345,15 +346,18 @@ def prepare_pitch(p: "ObpPitch | ObpSwing", cfg: dict, smooth: bool | None = Non
     index = {k: nearest_index(t, v) for k, v in p.events.items()}
     events = dict(p.events)
     source = None
+    # 3D の骨盤・肩の開きと捻じれ(ステップ9): 関節中心の 3D 座標に、2D と同じ平滑化をかけて計算する
+    xyz_s = clean_world(xyz, np.where(np.isfinite(xyz[:, :, 0]), 1.0, 0.0), t, cfg, smooth=smooth)
     if motion == "pitching":
-        feats = pitching_features(xy, t, index.get(oc["foot_plant_event"]), index.get("ball_release"))
+        fp = index.get(oc["foot_plant_event"])
+        feats = pitching_features(xy, t, fp, index.get("ball_release"), rotation_features(xyz_s, fp))
     elif motion == "batting":
         fp = index.get(oc["foot_plant_event_batting"])
         imp, source = batting_impact(xy, t, fp, index.get("contact"), cfg)
         index["impact"] = imp
         events["impact"] = None if imp is None else (float(t[imp]) if source == "rule" else p.events["contact"])
         # 頭の移動量は OBP に頭の点がないので NaN(参考の指標)
-        feats = batting_features(xy, t, fp, imp)
+        feats = batting_features(xy, t, fp, imp, rotation=rotation_features(xyz_s, fp))
     else:
         raise ValueError(f"motion が不明です: {motion}")
     return PreparedPitch(p, t, xy_m, xy, scale_m, index, feats, events, source)

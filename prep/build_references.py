@@ -203,11 +203,17 @@ def check(cfg: dict, index: list[dict], correlations: dict, by_user: dict) -> No
         ("front_knee_extension", "lead_knee_extension_from_fp_to_br", ""),
         ("stride_length@foot_plant", "stride_length", "OBP は身長比の 3D の長さ(未確認)"),
         ("elbow_angle@foot_plant", "elbow_flexion_fp", "肘の曲げ = 180° − 肘角度 なので負の相関になる"),
+        # 3D(ステップ9): POI は骨盤・胸郭の向き(セグメント)、こちらは関節中心の線。値はずれてよく、傾向が合うかを見る
+        ("pelvis_rotation@foot_plant", "pelvis_rotation_fp", "3D"),
+        ("shoulder_rotation@foot_plant", "torso_rotation_fp", "3D。肩の線は肩甲骨の動きが入る"),
+        ("hip_shoulder_separation@foot_plant", "rotation_hip_shoulder_separation_fp", "3D"),
     ]:
         x = np.array([pp.features[a] for pp in pps])
         y = np.array([poi(pp, b) for pp in pps])
         r, n = pearson(x, y)
-        print(f"  {a} × {b}: r={r:+.3f}(n={n}){'  ' + note if note else ''}")
+        ok = np.isfinite(x) & np.isfinite(y)
+        diff = f"  差の中央値 {np.median(x[ok] - y[ok]):+.1f}" if ok.any() else ""
+        print(f"  {a} × {b}: r={r:+.3f}(n={n}){diff}{'  ' + note if note else ''}")
     # 踏み出し幅: 3D の足首の距離(身長比)なら OBP の stride_length と一致するか
     x3, x2, y = [], [], []
     for pp in pps:

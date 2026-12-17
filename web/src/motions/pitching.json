@@ -31,6 +31,9 @@
     { "id": "elbow_angle@foot_plant", "label": "投げ腕の肘角度(足着地)", "unit": "度", "mode": "reference", "joints": [12, 14, 16] },
     { "id": "elbow_angle@ball_release", "label": "投げ腕の肘角度(リリース)", "unit": "度", "mode": "reference", "joints": [12, 14, 16] },
     { "id": "elbow_height@foot_plant", "label": "肘の高さ(足着地、肩より下が正)", "unit": "体幹長比", "mode": "reference", "joints": [11, 12, 14] },
-    { "id": "elbow_height@ball_release", "label": "肘の高さ(リリース、肩より下が正)", "unit": "体幹長比", "mode": "reference", "joints": [11, 12, 14] }
+    { "id": "elbow_height@ball_release", "label": "肘の高さ(リリース、肩より下が正)", "unit": "体幹長比", "mode": "reference", "joints": [11, 12, 14] },
+    { "id": "pelvis_rotation@foot_plant", "label": "骨盤の開き(足着地、3D 推定)", "unit": "度", "mode": "reference", "joints": [23, 24] },
+    { "id": "shoulder_rotation@foot_plant", "label": "肩の開き(足着地、3D 推定)", "unit": "度", "mode": "reference", "joints": [11, 12] },
+    { "id": "hip_shoulder_separation@foot_plant", "label": "骨盤と肩の捻じれ(足着地、3D 推定)", "unit": "度", "mode": "reference", "joints": [11, 12, 23, 24] }
   ]
 }

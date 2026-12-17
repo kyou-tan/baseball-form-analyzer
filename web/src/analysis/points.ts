@@ -29,6 +29,16 @@ export interface Pts {
   y: Float64Array[]
 }
 
+/** 33点 × n コマの 3D 座標(MediaPipe の world、m)。欠損は NaN */
+export interface Pts3 extends Pts {
+  z: Float64Array[]
+}
+
+export function emptyPts3(n: number): Pts3 {
+  const mk = () => Array.from({ length: N_POINTS }, () => new Float64Array(n).fill(NaN))
+  return { n, x: mk(), y: mk(), z: mk() }
+}
+
 export function emptyPts(n: number): Pts {
   const mk = () => Array.from({ length: N_POINTS }, () => new Float64Array(n).fill(NaN))
   return { n, x: mk(), y: mk() }

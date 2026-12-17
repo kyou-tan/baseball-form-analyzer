@@ -57,8 +57,18 @@ export function strideLength(p: Pts): Float64Array {
 
 const at = (s: ArrayLike<number>, i: number | null): number => (i === null || i < 0 || i >= s.length ? NaN : s[i])
 
-/** 投球の特徴量。求められない値は NaN。fp・br は足着地・リリースの添字(なければ null) */
-export function pitchingFeatures(p: Pts, t: ArrayLike<number>, fp: number | null, br: number | null): Record<string, number> {
+/** 3D の特徴量がないとき(rotation.ts の rotationFeatures と同じ名前、値は NaN) */
+const NO_ROTATION: Record<string, number> = {
+  'pelvis_rotation@foot_plant': NaN,
+  'shoulder_rotation@foot_plant': NaN,
+  'hip_shoulder_separation@foot_plant': NaN,
+}
+
+/**
+ * 投球の特徴量。求められない値は NaN。fp・br は足着地・リリースの添字(なければ null)。
+ * rotation は 3D の特徴量(rotation.ts の rotationFeatures。省くと NaN)
+ */
+export function pitchingFeatures(p: Pts, t: ArrayLike<number>, fp: number | null, br: number | null, rotation: Record<string, number> = NO_ROTATION): Record<string, number> {
   const knee = frontKneeAngle(p)
   const tilt = trunkTilt(p)
   const elbow = elbowAngle(p)
@@ -76,6 +86,7 @@ export function pitchingFeatures(p: Pts, t: ArrayLike<number>, fp: number | null
   }
   out['front_knee_extension'] = out['front_knee_angle@ball_release'] - out['front_knee_angle@foot_plant']
   out['foot_plant_to_release_ms'] = fp !== null && br !== null ? (t[br] - t[fp]) * 1000 : NaN
+  Object.assign(out, rotation)
   const ordered: Record<string, number> = {}
   for (const f of PITCHING.features) ordered[f.id] = out[f.id]
   return ordered
@@ -83,9 +94,16 @@ export function pitchingFeatures(p: Pts, t: ArrayLike<number>, fp: number | null
 
 /**
  * 打撃の特徴量(設計書「比較する特徴量」の打撃の5つ)。求められない値は NaN。fp・imp は足着地・インパクトの添字。
- * head は頭の移動量(headMove で別に求める。正規化の座標は腰の中点が原点なので、ここでは測れない)
+ * head は頭の移動量(headMove で別に求める。正規化の座標は腰の中点が原点なので、ここでは測れない)。rotation は投球と同じ
  */
-export function battingFeatures(p: Pts, t: ArrayLike<number>, fp: number | null, imp: number | null, head = NaN): Record<string, number> {
+export function battingFeatures(
+  p: Pts,
+  t: ArrayLike<number>,
+  fp: number | null,
+  imp: number | null,
+  head = NaN,
+  rotation: Record<string, number> = NO_ROTATION,
+): Record<string, number> {
   const out: Record<string, number> = {
     'stride_length@foot_plant': at(strideLength(p), fp),
     'front_knee_angle@impact': at(frontKneeAngle(p), imp),
@@ -93,6 +111,7 @@ export function battingFeatures(p: Pts, t: ArrayLike<number>, fp: number | null,
     head_move: head,
     'foot_plant_to_impact_ms': fp !== null && imp !== null ? (t[imp] - t[fp]) * 1000 : NaN,
   }
+  Object.assign(out, rotation)
   const ordered: Record<string, number> = {}
   for (const f of BATTING.features) ordered[f.id] = out[f.id]
   return ordered

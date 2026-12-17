@@ -188,6 +188,11 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
         <td>${signed(c.z)}</td><td>${signed(c.r)}</td><td>${verdict}${tags.length ? `<br><span class="note">${esc(tags.join('・'))}</span>` : ''}</td></tr>`)
     }
     out.push('</table></div>')
+    if (comps.some((c) => c.def.label.includes('3D 推定')))
+      out.push(`<p class="note">「3D 推定」の指標(骨盤・肩の開きと捻じれ)は、MediaPipe が1台のカメラの映像から推測した奥行きを使うため、正しさを確かめられていない参考値です。
+        開きは真上から見た腰・肩の線の向きで、0° = ${esc(md.directionLabel)}と平行(閉じている)、正 = ${esc(md.directionLabel)}へ開いた向き。捻じれ = 骨盤の開き − 肩の開き。
+        お手本は関節中心の線で同じ計算をしていますが、計測方式の違いで系統的にずれることがあります(OBP 自身の胸郭の向きで測った捻じれとも約 20° 違う)。
+        お手本との差より、同じ撮り方の自分の値どうしの比較に使ってください。</p>`)
 
     // 球ごとの値
     const feats = s.motion.features

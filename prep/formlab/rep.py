@@ -15,6 +15,7 @@ from .keyframes import Keyframes, detect_keyframes
 from .motions import get_motion
 from .plots import analyze
 from .pose_io import PoseData
+from .rotation3d import clean_world, mediapipe_to_obp, rotation_features
 
 
 def stage2_search(pose: PoseData, cfg: dict) -> tuple[int, int]:
@@ -59,9 +60,11 @@ def analyze_rep(pose: PoseData, cfg: dict, motion: str = "pitching") -> RepAnaly
     for k, ev in spec.keyframe_to_event.items():
         f = getattr(kf, k)
         index[ev] = None if f is None else int(np.searchsorted(frame, f))
+    # 3D の骨盤・肩の開きと捻じれ(ステップ9): MediaPipe の world を 2D と同じく下ごしらえして OBP の向きに直す
+    rot = rotation_features(mediapipe_to_obp(clean_world(pose.world, pose.vis, a.t, cfg), a.direction), index["foot_plant"])
     if spec.name == "pitching":
-        feats = pitching_features(a.smooth, a.t, index["foot_plant"], index["ball_release"])
+        feats = pitching_features(a.smooth, a.t, index["foot_plant"], index["ball_release"], rot)
     else:
         head = head_move(a.smooth_px, a.scale, a.direction, a.scale_window, index["impact"])
-        feats = batting_features(a.smooth, a.t, index["foot_plant"], index["impact"], head)
+        feats = batting_features(a.smooth, a.t, index["foot_plant"], index["impact"], head, rot)
     return RepAnalysis(pose, kf, a.t, a.smooth, a.scale, a.direction, index, feats, notes)

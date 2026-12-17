@@ -26,7 +26,8 @@ import { CONFIG } from './config'
 import { BATTING, battingFeatures, getMotion, headMove, PITCHING } from './features'
 import { lowestPoint, shoulderTurn, velocity } from './keyframes'
 import { normalize, quietestWindow, trunkLength } from './normalize'
-import { emptyPts, L_ANKLE, L_HIP, L_KNEE, L_SHOULDER, NOSE, R_ANKLE, R_HIP, R_SHOULDER } from './points'
+import { emptyPts, emptyPts3, L_ANKLE, L_HIP, L_KNEE, L_SHOULDER, NOSE, R_ANKLE, R_HIP, R_SHOULDER, type Pts3 } from './points'
+import { cleanWorld, mediapipeToObp, rotationFeatures, rotationSeries, wrapDeg } from './rotation'
 import { KEY_EVENTS, keyEvents, shakeCheck } from './rep'
 import { despike, findSegments, movingMean, stillRuns } from './segment'
 import { butter2Lowpass, butterworthFiltfilt, filtfilt, interpolateGaps, lfilter, lfilterZi } from './smoothing'
@@ -399,5 +400,94 @@ describe('打撃の特徴量・インパクト(ステップ8)', () => {
     expect(shoulderTurn(xy, 0, 60, 30, 0.4)).toBe(12)
     for (let i = 0; i < 60; i++) xy.x[L_SHOULDER][i] *= -1
     expect(shoulderTurn(xy, 0, 60, 30, 0.4)).toBe(12)
+  })
+})
+
+describe('3D の骨盤・肩の開きと捻じれ(ステップ9)', () => {
+  /** OBP の向きの合成の体(1コマ): 骨盤の線・肩の線を水平面で指定の角度に置き、全体を鉛直軸まわりに yaw 回す */
+  function body(pelvisDeg: number, shoulderDeg: number, yawDeg = 0): Pts3 {
+    const p = emptyPts3(1)
+    for (const [r, l, deg, half, z] of [
+      [R_HIP, L_HIP, pelvisDeg, 0.1, 0],
+      [R_SHOULDER, L_SHOULDER, shoulderDeg, 0.18, 0.5],
+    ] as const) {
+      const a = ((deg + yawDeg) * Math.PI) / 180
+      p.x[r][0] = -Math.cos(a) * half
+      p.y[r][0] = -Math.sin(a) * half
+      p.x[l][0] = Math.cos(a) * half
+      p.y[l][0] = Math.sin(a) * half
+      p.z[r][0] = z
+      p.z[l][0] = z
+    }
+    return p
+  }
+  it('角度を (−180, 180] に収める(Python の wrap_deg と同じ)', () => {
+    expect(wrapDeg(190)).toBeCloseTo(-170, 12)
+    expect(wrapDeg(-190)).toBeCloseTo(170, 12)
+    expect(wrapDeg(180)).toBeCloseTo(180, 12)
+    expect(wrapDeg(-180)).toBeCloseTo(180, 12)
+    expect(wrapDeg(NaN)).toBeNaN()
+  })
+  it('開きと捻じれ。カメラが鉛直軸まわりにずれても捻じれは変わらない', () => {
+    const s = rotationSeries(body(40, -15))
+    expect(s.pelvis[0]).toBeCloseTo(40, 9)
+    expect(s.shoulder[0]).toBeCloseTo(-15, 9)
+    expect(s.separation[0]).toBeCloseTo(55, 9)
+    for (const yaw of [-10, 10, 25]) {
+      const r = rotationSeries(body(40, -15, yaw))
+      expect(r.pelvis[0]).toBeCloseTo(40 + yaw, 9)
+      expect(r.separation[0]).toBeCloseTo(55, 9)
+    }
+    expect(rotationSeries(body(170, 160, 15)).separation[0]).toBeCloseTo(10, 9)
+    const f = rotationFeatures(body(20, 0), 0)
+    expect(f['hip_shoulder_separation@foot_plant']).toBeCloseTo(20, 9)
+    expect(rotationFeatures(body(20, 0), null)['pelvis_rotation@foot_plant']).toBeNaN()
+  })
+  it('MediaPipe の world → OBP の向き(反転した画像は横と奥行きが反転)', () => {
+    const w = emptyPts3(1)
+    w.x[0][0] = 0.1
+    w.y[0][0] = -0.2
+    w.z[0][0] = 0.3
+    const o = mediapipeToObp(w, 1)
+    expect([o.x[0][0], o.y[0][0], o.z[0][0]]).toEqual([0.1, 0.3, 0.2])
+    const m = mediapipeToObp(w, -1)
+    expect([m.x[0][0], m.y[0][0], m.z[0][0]]).toEqual([-0.1, -0.3, 0.2])
+    // 胸をカメラに向けた右投手は骨盤の開き 0°、左腰が奥へ動くと投球方向へ開いた向き(正)
+    const b = emptyPts3(1)
+    b.x[L_HIP][0] = 0.1
+    b.x[R_HIP][0] = -0.1
+    b.y[L_HIP][0] = b.y[R_HIP][0] = 0
+    b.z[L_HIP][0] = b.z[R_HIP][0] = 0
+    expect(rotationSeries(mediapipeToObp(b, 1)).pelvis[0]).toBeCloseTo(0, 12)
+    b.z[L_HIP][0] = 0.1
+    b.z[R_HIP][0] = -0.1
+    expect(rotationSeries(mediapipeToObp(b, 1)).pelvis[0]).toBeCloseTo(45, 9)
+  })
+  it('world の下ごしらえ: visibility の低い点は前後から補間、使わない点は NaN、一定の値は平滑化で変わらない', () => {
+    const n = 12
+    const t = Array.from({ length: n }, (_, i) => i / 120)
+    const w = emptyPts3(n)
+    const vis = Array.from({ length: 33 }, () => new Float64Array(n).fill(1))
+    for (const j of [L_HIP, R_HIP, L_SHOULDER, R_SHOULDER]) {
+      w.x[j].fill(0.2)
+      w.y[j].fill(-0.5)
+      w.z[j].fill(0.1)
+    }
+    w.x[L_HIP][5] = 9
+    vis[L_HIP][5] = 0.1
+    const c = cleanWorld(w, vis, t)
+    for (let i = 0; i < n; i++) {
+      expect(c.x[L_HIP][i]).toBeCloseTo(0.2, 9)
+      expect(c.y[R_SHOULDER][i]).toBeCloseTo(-0.5, 9)
+      expect(c.z[R_HIP][i]).toBeCloseTo(0.1, 9)
+    }
+    expect(c.x[0][0]).toBeNaN()
+  })
+  it('動作定義の 3D の指標は参考で、投球・打撃の両方の最後にある', () => {
+    for (const def of [PITCHING, BATTING]) {
+      const last = def.features.slice(-3)
+      expect(last.map((f) => f.id)).toEqual(['pelvis_rotation@foot_plant', 'shoulder_rotation@foot_plant', 'hip_shoulder_separation@foot_plant'])
+      expect(last.every((f) => f.mode === 'reference' && f.unit === '度')).toBe(true)
+    }
   })
 })

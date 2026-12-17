@@ -11,6 +11,7 @@ import { detectKeyframes, type Keyframes, type MotionKind } from './keyframes'
 import { bodyScale, facingDirection, normalize } from './normalize'
 import { L_HIP, R_HIP, type Pts } from './points'
 import type { PoseData } from './poseData'
+import { cleanWorld, mediapipeToObp, rotationFeatures } from './rotation'
 import { cleanPoints } from './smoothing'
 import { nanMedian, searchSorted } from './stats'
 
@@ -144,17 +145,19 @@ export function analyzeRep(pose: PoseData, motion: MotionKind = 'pitching', over
       index[k] = i < pose.frame.length && pose.frame[i] === f ? i : null
     }
   }
+  // 3D の骨盤・肩の開きと捻じれ(ステップ9): MediaPipe の world を 2D と同じく下ごしらえして OBP の向きに直す
+  const rotation = rotationFeatures(mediapipeToObp(cleanWorld(pose.world, pose.vis, t), direction), index.foot_plant)
   let features: Record<string, number>
   // 揺れを測る区間の終わり: 投球は足上げ最高点、打撃は足着地(打撃では足上げ最高点を使わない)
   let shakeEnd: number | null
   if (motion === 'pitching') {
     if (index.ball_release === null) notes.push('リリースが見つからない')
-    features = pitchingFeatures(xy, t, index.foot_plant, index.ball_release)
+    features = pitchingFeatures(xy, t, index.foot_plant, index.ball_release, rotation)
     shakeEnd = index.peak_knee_height
   } else {
     if (index.impact === null && !notes.some((n) => n.startsWith('インパクト'))) notes.push('インパクトが見つからない')
     const head = headMove(smoothPx, scale, direction, window, index.impact)
-    features = battingFeatures(xy, t, index.foot_plant, index.impact, head)
+    features = battingFeatures(xy, t, index.foot_plant, index.impact, head, rotation)
     shakeEnd = index.foot_plant
   }
   const shake: ShakeResult =
