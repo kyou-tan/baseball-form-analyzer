@@ -38,6 +38,7 @@ from .angles import angle_series
 from .dtw import piecewise_time, segment_dtw
 from .features import PITCHING_FEATURES
 from .motions import MotionSpec, get_motion
+from .rotation3d import NO_REFERENCE_DIFF, NO_REFERENCE_DIFF_NOTE
 from .normalize import hip_mid
 from .pose_io import N_POINTS
 from .obp import POINT_NAMES
@@ -135,12 +136,16 @@ def compare_features(rep_features: list[dict[str, float]], ref: dict[str, RefSta
         own_mean, own_sd, n = _nan_stats(vals, ddof=1)
         rs = ref[k]
         z = (own_mean - rs.mean) / rs.sd if rs.sd and math.isfinite(rs.sd) and rs.sd > 0 else math.nan
+        if k in NO_REFERENCE_DIFF:  # 3D の開き(ステップ9a のレビュー): お手本との差は出さない
+            z = math.nan
         r = (correlations.get(k) or {}).get("r")
         r = math.nan if r is None else float(r)
         rankable = mode == "numeric" and math.isfinite(r) and abs(r) >= cc["min_abs_r"] and math.isfinite(z)
         notes = []
         if n < len(vals):
             notes.append(f"{len(vals) - n}{spec.rep_counter}で測れない")
+        if k in NO_REFERENCE_DIFF:
+            notes.append(NO_REFERENCE_DIFF_NOTE)
         repeat = bool(math.isfinite(own_sd) and math.isfinite(rs.sd) and own_sd > cc["repeat_sd_ratio"] * rs.sd)
         out.append((order, FeatureComparison(
             key=k, label=label, unit=unit, mode=mode, own_values=vals, own_mean=own_mean, own_sd=own_sd,

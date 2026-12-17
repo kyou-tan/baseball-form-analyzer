@@ -16,6 +16,10 @@ export interface FeatureDef {
   unit: string
   /** numeric = 数値比較、reference = 参考(順位づけに使わない) */
   mode: 'numeric' | 'reference'
+  /**
+   * true = お手本との差(z・差あり/差なし)を出さない(3D の開き。足着地の時刻のずれに敏感なため。Python の rotation3d.NO_REFERENCE_DIFF)
+   */
+  noReferenceDiff?: boolean
   /** 差が大きいときに比較画面で強調する関節(MediaPipe の番号) */
   joints: number[]
 }

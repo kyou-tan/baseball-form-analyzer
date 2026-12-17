@@ -483,6 +483,19 @@ describe('3D の骨盤・肩の開きと捻じれ(ステップ9)', () => {
     }
     expect(c.x[0][0]).toBeNaN()
   })
+  it('骨盤・肩の開きはお手本との差(z)を出さない。捻じれは出す(ステップ9a のレビュー)', () => {
+    const feats = Object.fromEntries(PITCHING.features.map((f) => [f.id, 10]))
+    const ref = Object.fromEntries(PITCHING.features.map((f) => [f.id, { mean: 0, sd: 5, nMean: 5, nWidth: 20 } as RefStat]))
+    const comps = Object.fromEntries(compareFeatures([feats, feats], ref, {}, PITCHING.features).map((c) => [c.def.id, c]))
+    for (const k of ['pelvis_rotation@foot_plant', 'shoulder_rotation@foot_plant']) {
+      expect(comps[k].z).toBeNaN()
+      expect(comps[k].noDiff).toBe(false)
+      expect(comps[k].ownMean).toBeCloseTo(10, 12)
+      expect(comps[k].notes).toContain('お手本との差は出さない(足着地の時刻のずれに敏感)')
+    }
+    expect(comps['hip_shoulder_separation@foot_plant'].z).toBeCloseTo(2, 12)
+    expect(BATTING.features.filter((f) => f.noReferenceDiff).map((f) => f.id)).toEqual(['pelvis_rotation@foot_plant', 'shoulder_rotation@foot_plant'])
+  })
   it('動作定義の 3D の指標は参考で、投球・打撃の両方の最後にある', () => {
     for (const def of [PITCHING, BATTING]) {
       const last = def.features.slice(-3)

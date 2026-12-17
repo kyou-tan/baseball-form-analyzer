@@ -97,6 +97,7 @@ function checkCompare(def: MotionDef, c: any, reps: RepAnalysis[]) {
   const motion = def.motion
   expect(def.features.map((f) => f.id)).toEqual(c.feature_keys)
   expect(Object.fromEntries(def.features.map((f) => [f.id, f.mode]))).toEqual(c.feature_modes)
+  expect(def.features.filter((f) => f.noReferenceDiff).map((f) => f.id).sort()).toEqual(c.feature_no_reference_diff)
 
   const index = refFile(motion, 'index.json') as IndexEntry[]
   const correlations = refFile(motion, 'correlations.json') as Correlations

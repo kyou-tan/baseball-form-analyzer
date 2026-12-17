@@ -25,6 +25,7 @@ from formlab.keyframes import detect_keyframes
 from formlab.motions import get_motion
 from formlab.pose_io import L_KNEE, R_WRIST, load_pose
 from formlab.rep import analyze_rep, stage2_search
+from formlab.rotation3d import NO_REFERENCE_DIFF
 from formlab.segment import segment_pose, stage2_range
 from formlab.smoothing import clean_points
 
@@ -77,6 +78,7 @@ def compare_section(reps: list, motion: str, cfg: dict) -> dict:
         "top": [c.key for c in top_items(comps, cc["top_n"])],
         "feature_keys": list(spec.features),
         "feature_modes": {k: v[2] for k, v in spec.features.items()},
+        "feature_no_reference_diff": sorted(k for k in spec.features if k in NO_REFERENCE_DIFF),
         "mean_motion": {
             "ids": mm.ids,
             "knots": mm.knots,
