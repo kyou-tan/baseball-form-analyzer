@@ -114,6 +114,7 @@ def main() -> None:
     ap.add_argument("json", type=Path, nargs="+", help="2段目の範囲ごとの JSON(ワイルドカード可)")
     ap.add_argument("--video", type=Path, required=True)
     ap.add_argument("--motion", choices=["pitching", "batting"], required=True)
+    ap.add_argument("--hand", choices=["R", "L"], default="R", help="投げる手・打席(L は左投げ・左打ち)")
     ap.add_argument("--only", type=str, default="", help="作るキーフレームを絞る(例: foot_plant,release)")
     ap.add_argument("--reps", type=str, default="", help="作る球を絞る(例: 1,2)")
     args = ap.parse_args()
@@ -129,7 +130,7 @@ def main() -> None:
     for rep, path in enumerate(paths, start=1):
         if reps and rep not in reps:
             continue
-        pose = load_pose(path)
+        pose = load_pose(path, args.hand)
         fps = pose.fps_real
         step1 = sc["stage1_frame_step"]
         lo = max(0, int(round(sc["stage2_before_sec"] * fps)) - step1)

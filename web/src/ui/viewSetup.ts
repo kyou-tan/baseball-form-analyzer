@@ -107,6 +107,7 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
       s.hand = defaultHand(ctx.profile, kind)
       showMotion()
       void renderRefs()
+      void offerSaved()
     })
   }
   for (const r of root.querySelectorAll<HTMLInputElement>('input[name=hand]')) {
@@ -120,6 +121,7 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
       }
       s.hand = hand
       showMotion()
+      void offerSaved()
     })
   }
 
@@ -169,7 +171,12 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
     try {
       // 別の動画なら、開いている解析を閉じる(解析を読み込んだあとに同じ動画を選んだ場合は残す)
       const { frameCount } = (await readMp4Info(file)).video
-      if ((s.fileName && s.fileName !== file.name) || (s.frameCount !== null && s.frameCount !== frameCount)) ctx.resetSession()
+      if ((s.fileName && s.fileName !== file.name) || (s.frameCount !== null && s.frameCount !== frameCount)) {
+        // 画面で選んでいる左右は残す(resetSession はプロフィールの値に戻すので、表示と食い違う)
+        const hand = s.hand
+        ctx.resetSession()
+        s.hand = hand
+      }
       await ctx.loadVideo(file)
       const v = s.info!.video
       const fps = s.info!.captureFps

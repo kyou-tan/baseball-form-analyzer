@@ -39,6 +39,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("json", nargs="+")
     ap.add_argument("--motion", choices=["pitching", "batting"], required=True)
+    ap.add_argument("--hand", choices=["R", "L"], default="R", help="投げる手・打席(L は左投げ・左打ち)")
     ap.add_argument("--truth", type=Path)
     args = ap.parse_args()
     cfg = CONFIG
@@ -46,7 +47,7 @@ def main() -> None:
     truth = load_truth(args.truth) if args.truth else []
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for path in sorted({Path(p) for pat in args.json for p in (glob.glob(pat) or [pat])}):
-        pose = load_pose(path)
+        pose = load_pose(path, args.hand)
         fps = pose.fps_real
         lo = max(0, int(round(sc["stage2_before_sec"] * fps)) - sc["stage1_frame_step"])
         hi = min(pose.n, pose.n - int(round(sc["stage2_after_sec"] * fps)) + sc["stage1_frame_step"])

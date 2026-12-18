@@ -129,9 +129,11 @@ export function mountHome(root: HTMLElement, ctx: AppCtx): View {
     if (err) return void (msg.textContent = err)
     const throws = $<HTMLSelectElement>(root, '#throws').value === 'L' ? 'L' : 'R'
     const bats = $<HTMLSelectElement>(root, '#bats').value === 'L' ? 'L' : 'R'
+    const before = defaultHand(ctx.profile, s.motion.motion)
     ctx.setProfile({ heightCm: h, massKg: w, excludedRefs: ctx.profile?.excludedRefs ?? [], throws, bats })
-    // 開いている解析がなければ、次の動画登録の左右も変える
-    if (!s.reps.length && !s.stage1) s.hand = defaultHand(ctx.profile, s.motion.motion)
+    // 投げ・打ちを変えたときだけ、次の動画登録の左右も変える(身長・体重だけの保存で、動画ごとに選んだ左右を戻さない)
+    const after = defaultHand(ctx.profile, s.motion.motion)
+    if (after !== before && !s.reps.length && !s.stage1) s.hand = after
     msg.textContent = '保存しました'
   })
 
