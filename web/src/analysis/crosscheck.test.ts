@@ -209,7 +209,7 @@ describe.skipIf(!expected)('Python との突き合わせ', () => {
     const names = Object.keys(expected.stage2).filter((n) => n.startsWith('889.')).sort()
     const s = newSession()
     s.fileName = '889.mp4'
-    s.reps = names.map((n, i) => makeRep('pitching', i + 1, byName(n), 'auto', null))
+    s.reps = names.map((n, i) => makeRep('pitching', 'R', i + 1, byName(n), 'auto', null))
     const r0 = s.reps[0]
     r0.overrides = { foot_plant: r0.analysis!.frames.foot_plant! + 2 }
     r0.analysis = analyzeRep(r0.pose, 'pitching', r0.overrides)
@@ -234,7 +234,7 @@ describe.skipIf(!expected)('Python との突き合わせ', () => {
     const s = newSession()
     s.motion = BATTING
     s.fileName = '890.mp4'
-    s.reps = names.map((n, i) => makeRep('batting', i + 1, byName(n), 'auto', null))
+    s.reps = names.map((n, i) => makeRep('batting', 'R', i + 1, byName(n), 'auto', null))
     const text = JSON.stringify(toAnalysisFile(s))
     const back = newSession()
     applyAnalysisFile(back, parseAnalysisFile(JSON.parse(text)))

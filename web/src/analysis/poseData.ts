@@ -4,8 +4,13 @@
 // アプリの中でも、推定結果をいったん PoseExport にしてからこの関数で読む(Python と同じ丸めの値で計算するため)。
 
 import { POSE_EXPORT_FORMAT, type PoseExport } from '../pose/poseExport'
-import { emptyPts, emptyPts3, N_POINTS, type Pts, type Pts3 } from './points'
+import { emptyPts, emptyPts3, MIRROR_POINT, N_POINTS, type Pts, type Pts3 } from './points'
 import { interp } from './stats'
+
+/** 利き手('R' = 右投げ・右打ち、'L' = 左投げ・左打ち。ステップ9b) */
+export type Hand = 'R' | 'L'
+
+export const isHand = (v: unknown): v is Hand => v === 'R' || v === 'L'
 
 export interface PoseData {
   /** コマ番号(間引いたときは frameStep おき) */
@@ -113,5 +118,24 @@ export function parsePose(data: PoseExport): PoseData {
     frameCount: src.frame_count,
     source: src,
     model: data.pose.model,
+  }
+}
+
+/**
+ * 左投げ・左打ちの推定結果を、右投げ・右打ちの形にそろえる(ステップ9b)。'R' ならそのまま返す。
+ *   - 左右の点の名前を入れ替える(左肩 ⇔ 右肩 など)。前足・軸足・投げ腕が右投げと同じ番号になる
+ *   - 2D の座標はそのまま。真横から写した像は、体を前後(奥行き)に鏡写しにしても変わらないので、
+ *     名前を入れ替えるだけで右投げの像になる。投球方向の左右は、あとの正規化(腰の移動の向き)でそろえる
+ *   - 3D の world は奥行き(z)の符号も反転する(投球方向を含む鉛直面での鏡写し)
+ * 動画に重ねる骨格の位置は変わらない(点の名前が入れ替わるだけ)。
+ */
+export function toRightHanded(pose: PoseData, hand: Hand): PoseData {
+  if (hand === 'R') return pose
+  const swap = (a: Float64Array[], sign = 1) => MIRROR_POINT.map((m) => (sign === 1 ? a[m].slice() : a[m].map((v) => -v)))
+  return {
+    ...pose,
+    xy: { n: pose.xy.n, x: swap(pose.xy.x), y: swap(pose.xy.y) },
+    vis: swap(pose.vis),
+    world: { n: pose.world.n, x: swap(pose.world.x), y: swap(pose.world.y), z: swap(pose.world.z, -1) },
   }
 }

@@ -3,6 +3,7 @@
 // 身長・体重は入れない(端末の中にだけ置く)。ファイル名は .gitignore の *.analysis.json に当たる名前にする。
 
 import type { MotionKind } from '../analysis/keyframes'
+import type { Hand } from '../analysis/poseData'
 import type { KeyFrameNumbers } from '../analysis/rep'
 import type { PoseExport } from '../pose/poseExport'
 
@@ -26,6 +27,8 @@ export interface AnalysisFile {
   created_at: string
   /** 動作の種類(打撃はステップ8から) */
   motion: MotionKind
+  /** 投げる手・打席(ステップ9b。それより前のファイルには無い = 右) */
+  hand?: Hand
   video_file_name: string
   /** 球速(km/h、任意) */
   speed_kmh: number | null
@@ -46,5 +49,6 @@ export function parseAnalysisFile(data: unknown): AnalysisFile {
   if (d.version !== ANALYSIS_VERSION) throw new Error(`対応していない版です: ${String(d.version)}`)
   if (!Array.isArray(d.reps)) throw new Error('球の一覧がありません')
   if (d.motion !== 'pitching' && d.motion !== 'batting') throw new Error(`動作の種類が不明です: ${String(d.motion)}`)
+  if (d.hand !== undefined && d.hand !== 'R' && d.hand !== 'L') throw new Error(`投げる手・打席が不明です: ${String(d.hand)}`)
   return d as AnalysisFile
 }

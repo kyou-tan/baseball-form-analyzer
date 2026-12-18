@@ -5,7 +5,7 @@
 //   - 揺れの判定(参考値)と、球の除外・範囲の追加
 
 import { CONFIG } from '../analysis/config'
-import { parsePose } from '../analysis/poseData'
+import { parsePose, toRightHanded } from '../analysis/poseData'
 import { keyEvents, type KeyEvent } from '../analysis/rep'
 import { segmentPose, stage1FrameStep, stage2Range } from '../analysis/segment'
 import { stage1Model, stage2Model } from '../pose/pipeline'
@@ -17,6 +17,7 @@ import { remainingRanges } from '../storage/history'
 import { parseFrameRanges } from '../video/frames'
 import type { AppCtx, View } from './app'
 import { $, esc, fmt, saveJson } from './common'
+import { handLabel } from './profile'
 import { makeRep, reanalyze, repStatus, saveRep, saveStage1, toAnalysisFile, usableReps, type RepState } from './session'
 
 const KF_LABEL: Record<KeyEvent, string> = { peak_knee_height: '足上げ最高点', foot_plant: '足着地', ball_release: 'リリース', impact: 'インパクト' }
@@ -57,7 +58,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
     </section>
 
     <section>
-      <h2>${s.motion.label}: ${U}の一覧</h2>
+      <h2>${s.motion.label}${s.hand === 'L' ? `(${handLabel('L', s.motion.motion)})` : ''}: ${U}の一覧</h2>
       <p class="note">行を選ぶと、下で動画とキーフレームを確かめられます。揺れが大きい${U}(参考値)と除外した${U}は、平均・比較に入れません。</p>
       <div id="reps" class="scroll"></div>
       <div class="row">
@@ -286,7 +287,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
       onProgress: (p) => progress(p.done, p.total, label, p.elapsedMs),
     })
     const no = Math.max(0, ...s.reps.map((r) => r.no)) + 1
-    const rep = makeRep(s.motion.motion, no, data, source, performance.now() - t0)
+    const rep = makeRep(s.motion.motion, s.hand, no, data, source, performance.now() - t0)
     s.reps.push(rep)
     s.reps.sort((a, b) => a.range[0] - b.range[0])
     saveRep(s, rep)
@@ -308,7 +309,8 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
       onProgress: (p) => progress(p.done, p.total, '1段目', p.elapsedMs),
     })
     const stage1Ms = performance.now() - t1
-    const pose1 = parsePose(data)
+    // 分割は投げ腕の手首で見るので、左投げ・左打ちは右にそろえてから(ステップ9b)
+    const pose1 = toRightHanded(parsePose(data), s.hand)
     const { segments } = segmentPose(pose1)
     const accepted = segments.filter((x) => x.accepted)
     log(`1段目: ${fmt(stage1Ms / 1000, 0)} 秒。${accepted.length} ${s.motion.repCounter}を見つけました` +

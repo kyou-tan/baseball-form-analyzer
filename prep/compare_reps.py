@@ -3,6 +3,7 @@
 使い方(prep フォルダで):
   .venv\\Scripts\\python compare_reps.py --height-cm <身長cm> --mass-kg <体重kg> "..\\exports\\889.heavy.f*.pose.json"
   打撃は --motion batting(890 の f3924-4476 は撮影条件外なので渡さない)
+  左投げ・左打ちの動画は --hand L(解析の前に右の形にそろえる。ステップ9b)
   --plots を付けると prep/out/compare/ に図を出す(個人の動作データなので、コミットしない場所)
 
 身長・体重は引数で渡すだけで、どこにも保存しない。
@@ -47,6 +48,7 @@ def main() -> None:
     ap.add_argument("--mass-kg", type=float, required=True)
     ap.add_argument("--plots", action="store_true")
     ap.add_argument("--motion", choices=["pitching", "batting"], default="pitching")
+    ap.add_argument("--hand", choices=["R", "L"], default="R", help="投げる手・打席(L は左投げ・左打ち)")
     args = ap.parse_args()
     cfg = CONFIG
     cc = cfg["compare"]
@@ -58,7 +60,7 @@ def main() -> None:
     reps = []
     for p in paths:
         try:
-            reps.append(analyze_rep(load_pose(p), cfg, spec.name))
+            reps.append(analyze_rep(load_pose(p, args.hand), cfg, spec.name))
         except ValueError as e:
             print(f"{p.name}: 比較から外す({e})")
     if not reps:

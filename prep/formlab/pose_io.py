@@ -9,7 +9,7 @@ JSON の形は web/src/pose/poseExport.ts を参照。ここでは:
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +27,10 @@ L_KNEE, R_KNEE = 25, 26
 L_ANKLE, R_ANKLE = 27, 28
 L_HEEL, R_HEEL = 29, 30
 L_FOOT_INDEX, R_FOOT_INDEX = 31, 32  # つま先
+
+# 左右で対になる点の番号(鼻は自分自身。web/src/analysis/points.ts の MIRROR_POINT と同じ)。
+# 1〜3 左目(内・中・外)⇔ 4〜6 右目。7 以降は奇数が左・偶数が右(7・8 耳、9・10 口、11・12 肩 …)
+MIRROR_POINT = np.array([0, 4, 5, 6, 1, 2, 3] + [j + 1 if j % 2 else j - 1 for j in range(7, N_POINTS)])
 
 
 @dataclass
@@ -122,6 +126,25 @@ def parse_pose(data: dict) -> PoseData:
     )
 
 
-def load_pose(path: str | Path) -> PoseData:
+def load_pose(path: str | Path, hand: str = "R") -> PoseData:
+    """hand = "L"(左投げ・左打ち)なら右の形にそろえて返す(to_right_handed)。"""
     with open(path, encoding="utf-8") as f:
-        return parse_pose(json.load(f))
+        return to_right_handed(parse_pose(json.load(f)), hand)
+
+
+def to_right_handed(pose: PoseData, hand: str) -> PoseData:
+    """左投げ・左打ちの推定結果を右投げ・右打ちの形にそろえる(ステップ9b。web の toRightHanded と同じ)。"R" ならそのまま。
+
+    - 左右の点の名前を入れ替える(前足・軸足・投げ腕が右投げと同じ番号になる)
+    - 2D の座標はそのまま(真横の像は、体を奥行きの向きに鏡写しにしても変わらない。投球方向の左右は正規化でそろえる)
+    - 3D の world と相対的な奥行き z は、奥行きの符号を反転する(投球方向を含む鉛直面での鏡写し)
+    """
+    if hand == "R":
+        return pose
+    if hand != "L":
+        raise ValueError(f"hand は R か L です: {hand!r}")
+    m = MIRROR_POINT
+    world = pose.world[:, m].copy()
+    world[:, :, 2] *= -1
+    return replace(pose, xy=pose.xy[:, m].copy(), z=-pose.z[:, m], vis=pose.vis[:, m].copy(), world=world,
+                   meta={**pose.meta, "hand": "L"})

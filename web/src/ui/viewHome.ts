@@ -7,7 +7,7 @@ import { BATTING, getMotion, PITCHING } from '../analysis/features'
 import { motionOf, shotAt, speedTrend } from '../storage/history'
 import type { AppCtx, View } from './app'
 import { $, esc, fitCanvas, fmt } from './common'
-import { validateProfile } from './profile'
+import { defaultHand, handLabel, validateProfile } from './profile'
 import { openSaved } from './session'
 
 const dateText = (iso: string): string => {
@@ -77,14 +77,16 @@ export function mountHome(root: HTMLElement, ctx: AppCtx): View {
     </section>
 
     <section>
-      <h2>身長・体重(お手本選びに使う)</h2>
+      <h2>身長・体重・投打(お手本選びと解析に使う)</h2>
       <div class="row">
         <label>身長 <input id="h" type="number" min="120" max="220" step="0.1" size="5" value="${p ? p.heightCm : ''}"> cm</label>
         <label>体重 <input id="w" type="number" min="30" max="160" step="0.1" size="5" value="${p ? p.massKg : ''}"> kg</label>
+        <label>投げ <select id="throws"><option value="R">右</option><option value="L" ${p?.throws === 'L' ? 'selected' : ''}>左</option></select></label>
+        <label>打ち <select id="bats"><option value="R">右</option><option value="L" ${p?.bats === 'L' ? 'selected' : ''}>左</option></select></label>
         <button id="saveProfile">保存</button>
         <span id="profileMsg" class="note"></span>
       </div>
-      <p class="note">この端末のブラウザの中にだけ保存します(外部には送りません)。</p>
+      <p class="note">この端末のブラウザの中にだけ保存します(外部には送りません)。投げ・打ちは動画登録の初期値で、動画ごとに変えられます(左は右に反転して解析します)。</p>
     </section>
 
     <section>
@@ -125,7 +127,11 @@ export function mountHome(root: HTMLElement, ctx: AppCtx): View {
     const msg = $(root, '#profileMsg')
     msg.classList.toggle('err', !!err)
     if (err) return void (msg.textContent = err)
-    ctx.setProfile({ heightCm: h, massKg: w, excludedRefs: ctx.profile?.excludedRefs ?? [] })
+    const throws = $<HTMLSelectElement>(root, '#throws').value === 'L' ? 'L' : 'R'
+    const bats = $<HTMLSelectElement>(root, '#bats').value === 'L' ? 'L' : 'R'
+    ctx.setProfile({ heightCm: h, massKg: w, excludedRefs: ctx.profile?.excludedRefs ?? [], throws, bats })
+    // 開いている解析がなければ、次の動画登録の左右も変える
+    if (!s.reps.length && !s.stage1) s.hand = defaultHand(ctx.profile, s.motion.motion)
     msg.textContent = '保存しました'
   })
 
@@ -136,7 +142,7 @@ export function mountHome(root: HTMLElement, ctx: AppCtx): View {
     renderTrend(heads)
     if (!heads.length) return void ($(root, '#list').textContent = 'まだありません。解析すると、ここに残ります。')
     $(root, '#list').innerHTML = `<div class="scroll"><table class="kv list"><tr><th>撮影日時</th><th></th><th>動画</th><th>動作</th><th>回数</th><th>速さkm/h</th><th>メモ</th></tr>
-      ${heads.map((h) => `<tr><td>${esc(dateText(shotAt(h)))}${h.recordedAt ? '' : '<br><span class="note">書き出した日時</span>'}</td><td class="actions"><button data-open="${h.id}">開く</button> <button data-delete="${h.id}">削除</button></td><td>${esc(h.videoFileName)}</td><td>${esc(getMotion(motionOf(h)).label)}</td>
+      ${heads.map((h) => `<tr><td>${esc(dateText(shotAt(h)))}${h.recordedAt ? '' : '<br><span class="note">書き出した日時</span>'}</td><td class="actions"><button data-open="${h.id}">開く</button> <button data-delete="${h.id}">削除</button></td><td>${esc(h.videoFileName)}</td><td>${esc(getMotion(motionOf(h)).label)}${h.hand === 'L' ? `(${handLabel('L', motionOf(h))})` : ''}</td>
         <td>${h.repCount}${h.pending ? `<span class="tag warn">途中(残り ${h.pending})</span>` : ''}</td>
         <td>${h.speedKmh === null ? '' : fmt(h.speedKmh, 1)}</td><td>${esc(h.memo)}</td></tr>`).join('')}</table></div>`
     for (const b of root.querySelectorAll<HTMLButtonElement>('[data-open]')) {

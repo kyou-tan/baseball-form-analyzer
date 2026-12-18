@@ -12,6 +12,7 @@ import { hipMid } from '../analysis/points'
 import { selectReferences, type ReferenceSelection } from '../analysis/references'
 import type { AppCtx, View } from './app'
 import { $, esc, fitCanvas, fmt, fmtUnit, signed } from './common'
+import { handLabel } from './profile'
 import { drawGraph, drawPts } from './draw'
 import { repStatus, saveHead, usableReps, type RepState } from './session'
 
@@ -129,7 +130,7 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
     const far = near.length && near[0].distance > 1
     $(root, '#refInfo').innerHTML = `
       <h2>お手本</h2>
-      <p>動作: ${esc(md.label)}。あなた: 身長 ${fmt(ctx.profile.heightCm, 1)}cm・体重 ${fmt(ctx.profile.massKg, 1)}kg。お手本は体格の近い OBP の選手 ${near.length} 名の平均
+      <p>動作: ${esc(md.label)}(${handLabel(s.hand, md.motion)}${s.hand === 'L' ? '。右に反転して比べています' : ''})。あなた: 身長 ${fmt(ctx.profile.heightCm, 1)}cm・体重 ${fmt(ctx.profile.massKg, 1)}kg。お手本は体格の近い OBP の選手 ${near.length} 名の平均
       (幅は ${sel.widthPlayers.length} 名のばらつき)。</p>
       <div class="scroll"><table class="kv"><tr><th>選手</th><th>身長cm</th><th>体重kg</th><th>${md.speedLabel}km/h</th><th>レベル</th><th>距離</th></tr>
       ${near.map((r) => `<tr><td>${esc(r.entry.id)}</td><td>${fmt(r.entry.height_m * 100, 1)}</td><td>${fmt(r.entry.mass_kg, 1)}</td>

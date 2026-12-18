@@ -4,6 +4,7 @@ import { CONFIG } from '../analysis/config'
 import { rankByBody } from '../analysis/compare'
 import { getMotion } from '../analysis/features'
 import type { MotionKind } from '../analysis/keyframes'
+import type { Hand } from '../analysis/poseData'
 import { loadReferenceSet } from '../analysis/references'
 import type { PoseExport } from '../pose/poseExport'
 import { parseAnalysisFile } from '../storage/analysisFile'
@@ -12,6 +13,7 @@ import { findByVideo, findImported, motionOf } from '../storage/history'
 import { readMp4Info } from '../video/mp4'
 import type { AppCtx, View } from './app'
 import { $, esc, fmt } from './common'
+import { defaultHand, handLabel } from './profile'
 import { applyAnalysisFile, applyPoseFiles, openSaved, saveAll } from './session'
 
 export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
@@ -20,8 +22,13 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
   root.innerHTML = `
     <section>
       <h2>動作の種類</h2>
-      <label><input type="radio" name="motion" value="pitching"> 投球(右投げ)</label>
-      <label><input type="radio" name="motion" value="batting"> 打撃(素振り、右打ち)</label>
+      <label><input type="radio" name="motion" value="pitching"> 投球</label>
+      <label><input type="radio" name="motion" value="batting"> 打撃(素振り)</label>
+      <div class="row"><span id="handName"></span>
+        <label><input type="radio" name="hand" value="R"> 右</label>
+        <label><input type="radio" name="hand" value="L"> 左</label>
+      </div>
+      <p id="handNote" class="note"></p>
     </section>
 
     <section>
@@ -63,14 +70,14 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
   }
 
   // ---- 動作の種類 ----
-  const GUIDE: Record<MotionKind, string[]> = {
-    pitching: [
-      '三塁側(投げ腕・胸の側)の<strong>真横</strong>から、全身が画面に入るように撮る',
+  const GUIDE: Record<MotionKind, (hand: Hand) => string[]> = {
+    pitching: (hand) => [
+      `${hand === 'L' ? '一塁側' : '三塁側'}(投げ腕・胸の側)の<strong>真横</strong>から、全身が画面に入るように撮る`,
       '三脚で固定する(手持ちなら、ズームせず、なるべく動かさない。揺れが大きい球は「参考値」になる)',
       'スロービデオ(120fps)で撮る。1本に何球入っていてもよい(投げる前に 0.5 秒ほど止まる)',
     ],
-    batting: [
-      '打者の<strong>胸の側</strong>(右打ちなら一塁側)の<strong>真横</strong>から、全身とバットの振り終わりまでが画面に入るように撮る',
+    batting: (hand) => [
+      `打者の<strong>胸の側</strong>(${hand === 'L' ? '左打ちなら三塁側' : '右打ちなら一塁側'})の<strong>真横</strong>から、全身とバットの振り終わりまでが画面に入るように撮る`,
       '三脚で固定する(手持ちなら、ズームせず、なるべく動かさない。揺れが大きいスイングは「参考値」になる)',
       'スロービデオ(120fps)で撮る。1本に何スイング入っていてもよい(構えで 0.5 秒ほど止まってから振る)',
       'お手本(OBP)はマシンの球(約 105km/h)を打ったときの動き。素振りとは条件が違うので、差は目安として見る',
@@ -78,7 +85,12 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
   }
   const showMotion = () => {
     for (const r of root.querySelectorAll<HTMLInputElement>('input[name=motion]')) r.checked = r.value === s.motion.motion
-    $(root, '#guide').innerHTML = GUIDE[s.motion.motion].map((x) => `<li>${x}</li>`).join('')
+    for (const r of root.querySelectorAll<HTMLInputElement>('input[name=hand]')) r.checked = r.value === s.hand
+    $(root, '#handName').textContent = s.motion.motion === 'pitching' ? '投げる手:' : '打席:'
+    $(root, '#handNote').textContent =
+      (s.hand === 'L' ? `${handLabel('L', s.motion.motion)}の動画は、左右を反転して右${s.motion.motion === 'pitching' ? '投げ' : '打ち'}の形にしてから解析・比較します。` : '') +
+      (s.hand !== defaultHand(ctx.profile, s.motion.motion) ? 'この動画だけプロフィールと違う設定です。' : '')
+    $(root, '#guide').innerHTML = GUIDE[s.motion.motion](s.hand).map((x) => `<li>${x}</li>`).join('')
     const u = s.motion.repUnit
     $(root, '#startNote').textContent = `動画全体を軽いモデルで走査して1${s.motion.repCounter}ずつに分け、各${u}を精度の高いモデルで解析します(1${s.motion.repCounter}あたり数十秒)`
   }
@@ -92,8 +104,22 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
         Object.assign(s, { id: null, createdAt: null, speedKmh: null, memo: '', plan: [], stage1: null, segments: [], reps: [], stage1Ms: null })
       }
       s.motion = getMotion(kind)
+      s.hand = defaultHand(ctx.profile, kind)
       showMotion()
       void renderRefs()
+    })
+  }
+  for (const r of root.querySelectorAll<HTMLInputElement>('input[name=hand]')) {
+    r.addEventListener('change', () => {
+      const hand = r.value as Hand
+      if (hand === s.hand) return
+      // 解析を開いていれば閉じる(左右を変えると結果が変わるので、別の解析としてやり直す)
+      if (s.reps.length || s.stage1) {
+        if (!confirm(`開いている解析(${handLabel(s.hand, s.motion.motion)})を閉じて、${handLabel(hand, s.motion.motion)}として解析し直しますか?(保存した解析は消えません)`)) return showMotion()
+        Object.assign(s, { id: null, createdAt: null, speedKmh: null, memo: '', plan: [], stage1: null, segments: [], reps: [], stage1Ms: null })
+      }
+      s.hand = hand
+      showMotion()
     })
   }
 
@@ -166,7 +192,8 @@ export function mountSetup(root: HTMLElement, ctx: AppCtx): View {
     const md = getMotion(motionOf(found))
     const c = md.repCounter
     $(box, 'span').textContent = `この動画の${md.label}の解析が保存されています(${found.repCount} ${c}${found.pending ? `、残り ${found.pending} ${c}` : ''})。` +
-      (md.motion === s.motion.motion ? '' : `開くと動作が${md.label}に切り替わります。`) + '「解析を始める」は別の解析として最初から行います。'
+      (md.motion === s.motion.motion && (found.hand ?? 'R') === s.hand ? '' : `開くと${md.label}(${handLabel(found.hand ?? 'R', md.motion)})に切り替わります。`) +
+      '「解析を始める」は別の解析として最初から行います。'
     $(box, 'button').onclick = async () => {
       try {
         await openSaved(s, found.id)

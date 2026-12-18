@@ -1,6 +1,8 @@
 // 利用者の身長・体重(お手本選び用)。端末のブラウザの IndexedDB にだけ置き、外部には送らない。
 // ステップ6で localStorage に保存した値は、最初の読み込みで移す。
 
+import type { MotionKind } from '../analysis/keyframes'
+import { isHand, type Hand } from '../analysis/poseData'
 import { getProfile, putProfile } from '../storage/db'
 
 export interface Profile {
@@ -8,13 +10,28 @@ export interface Profile {
   massKg: number
   /** お手本の候補から外した選手 */
   excludedRefs: string[]
+  /** 投げる手・打席(ステップ9b。それより前に保存したものは右)。動画登録の初期値になり、動画ごとに変えられる */
+  throws: Hand
+  bats: Hand
 }
+
+/** 動作の左右の初期値(投球は投げる手、打撃は打席) */
+export const defaultHand = (p: Profile | null, motion: MotionKind): Hand => (p ? (motion === 'pitching' ? p.throws : p.bats) : 'R')
+
+/** 左右の表示(投球は「右投げ」、打撃は「右打ち」) */
+export const handLabel = (hand: Hand, motion: MotionKind): string => `${hand === 'L' ? '左' : '右'}${motion === 'pitching' ? '投げ' : '打ち'}`
 
 const OLD_KEY = 'bfa.profile.v1'
 
 function readProfile(p: Partial<Profile> | null | undefined): Profile | null {
   if (!p || !(Number(p.heightCm) > 0) || !(Number(p.massKg) > 0)) return null
-  return { heightCm: Number(p.heightCm), massKg: Number(p.massKg), excludedRefs: Array.isArray(p.excludedRefs) ? p.excludedRefs : [] }
+  return {
+    heightCm: Number(p.heightCm),
+    massKg: Number(p.massKg),
+    excludedRefs: Array.isArray(p.excludedRefs) ? p.excludedRefs : [],
+    throws: isHand(p.throws) ? p.throws : 'R',
+    bats: isHand(p.bats) ? p.bats : 'R',
+  }
 }
 
 export async function loadProfile(): Promise<Profile | null> {

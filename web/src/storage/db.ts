@@ -6,6 +6,7 @@
 // 比較結果は保存せず、開くたびに計算し直す。動画本体は保存しない。
 
 import type { MotionKind } from '../analysis/keyframes'
+import type { Hand } from '../analysis/poseData'
 import type { Profile } from '../ui/profile'
 import type { PoseExport } from '../pose/poseExport'
 import type { SavedRep } from './analysisFile'
@@ -18,6 +19,8 @@ export interface AnalysisHead {
   recordedAt: string | null
   /** 動作の種類(打撃はステップ8から) */
   motion: MotionKind
+  /** 投げる手・打席(ステップ9b。それより前に保存したものは無い = 右) */
+  hand?: Hand
   videoFileName: string
   /** 動画のコマ数。動画を選び直したときに同じ動画かを確かめる */
   frameCount: number | null

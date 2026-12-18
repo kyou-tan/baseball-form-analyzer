@@ -3,7 +3,7 @@
 
 import { getMotion, PITCHING, type MotionDef } from '../analysis/features'
 import type { MotionKind } from '../analysis/keyframes'
-import { parsePose, type PoseData } from '../analysis/poseData'
+import { isHand, parsePose, toRightHanded, type Hand, type PoseData } from '../analysis/poseData'
 import { analyzeRep, type KeyFrameNumbers, type RepAnalysis } from '../analysis/rep'
 import type { Segment } from '../analysis/segment'
 import type { PoseExport } from '../pose/poseExport'
@@ -15,11 +15,14 @@ import { persist } from './common'
 
 export interface RepState {
   motion: MotionKind
+  /** 左投げ・左打ちなら 'L'(pose は右にそろえたもの) */
+  hand: Hand
   /** 1 始まりの番号(並べ替えても変えない) */
   no: number
   range: [number, number]
   source: 'auto' | 'manual'
   data: PoseExport
+  /** data を解析用の配列にして、右投げ・右打ちの形にそろえたもの */
   pose: PoseData
   overrides: Partial<KeyFrameNumbers>
   excluded: boolean
@@ -39,6 +42,8 @@ export interface Session {
   /** 1段目の分割で決めた2段目の範囲 */
   plan: Array<[number, number]>
   motion: MotionDef
+  /** 投げる手(投球)・打席(打撃)。左なら解析の前に右にそろえる(ステップ9b) */
+  hand: Hand
   fileName: string
   file: File | null
   videoUrl: string | null
@@ -53,7 +58,7 @@ export interface Session {
 }
 
 export function newSession(): Session {
-  return { id: null, createdAt: null, recordedAt: null, frameCount: null, plan: [], motion: PITCHING, fileName: '', file: null, videoUrl: null, info: null, stage1: null, segments: [], reps: [], speedKmh: null, memo: '', stage1Ms: null }
+  return { id: null, createdAt: null, recordedAt: null, frameCount: null, plan: [], motion: PITCHING, hand: 'R', fileName: '', file: null, videoUrl: null, info: null, stage1: null, segments: [], reps: [], speedKmh: null, memo: '', stage1Ms: null }
 }
 
 /** 球を解析し直す(キーフレームを手で直したとき)。失敗したら error に理由を入れる */
@@ -67,14 +72,15 @@ export function reanalyze(rep: RepState): void {
   }
 }
 
-export function makeRep(motion: MotionKind, no: number, data: PoseExport, source: 'auto' | 'manual', elapsedMs: number | null, overrides: Partial<KeyFrameNumbers> = {}, excluded = false): RepState {
+export function makeRep(motion: MotionKind, hand: Hand, no: number, data: PoseExport, source: 'auto' | 'manual', elapsedMs: number | null, overrides: Partial<KeyFrameNumbers> = {}, excluded = false): RepState {
   const rep: RepState = {
     motion,
+    hand,
     no,
     range: [data.range.first_frame, data.range.last_frame],
     source,
     data,
-    pose: parsePose(data),
+    pose: toRightHanded(parsePose(data), hand),
     overrides,
     excluded,
     analysis: null,
@@ -102,6 +108,7 @@ export function toAnalysisFile(s: Session): AnalysisFile {
     version: ANALYSIS_VERSION,
     created_at: new Date().toISOString(),
     motion: s.motion.motion,
+    hand: s.hand,
     video_file_name: s.fileName,
     speed_kmh: s.speedKmh,
     memo: s.memo,
@@ -114,6 +121,8 @@ export function toAnalysisFile(s: Session): AnalysisFile {
 export function applyAnalysisFile(s: Session, f: AnalysisFile): void {
   s.fileName = f.video_file_name
   s.motion = getMotion(f.motion ?? 'pitching')
+  // ステップ9b より前のファイルには無い(右として読む)
+  s.hand = isHand(f.hand) ? f.hand : 'R'
   s.speedKmh = f.speed_kmh
   s.memo = f.memo ?? ''
   s.stage1 = f.stage1
@@ -126,10 +135,10 @@ export function applyAnalysisFile(s: Session, f: AnalysisFile): void {
   s.plan = []
   s.segments = []
   s.stage1Ms = null
-  s.reps = f.reps.map((r, i) => makeRep(s.motion.motion, i + 1, r.pose, r.source, null, r.overrides ?? {}, r.excluded ?? false))
+  s.reps = f.reps.map((r, i) => makeRep(s.motion.motion, s.hand, i + 1, r.pose, r.source, null, r.overrides ?? {}, r.excluded ?? false))
 }
 
-/** 書き出し済みの *.pose.json(1段目 *.s12 と 2段目の範囲ごと)から球を作る(開発・検証用。動作の種類は今選んでいるもの) */
+/** 書き出し済みの *.pose.json(1段目 *.s12 と 2段目の範囲ごと)から球を作る(開発・検証用。動作の種類・左右は今選んでいるもの) */
 export function applyPoseFiles(s: Session, files: PoseExport[]): void {
   const stage2 = files.filter((d) => (d.frame_step ?? 1) === 1).sort((a, b) => a.range.first_frame - b.range.first_frame)
   s.stage1 = files.find((d) => (d.frame_step ?? 1) > 1) ?? null
@@ -141,7 +150,7 @@ export function applyPoseFiles(s: Session, files: PoseExport[]): void {
   s.fileName = (stage2[0] ?? s.stage1)?.source.file_name ?? ''
   s.segments = []
   s.stage1Ms = null
-  s.reps = stage2.map((d, i) => makeRep(s.motion.motion, i + 1, d, 'auto', null))
+  s.reps = stage2.map((d, i) => makeRep(s.motion.motion, s.hand, i + 1, d, 'auto', null))
 }
 
 // ---- 端末への保存 ----
@@ -154,6 +163,7 @@ function headOf(s: Session): AnalysisHead {
     updatedAt: now,
     recordedAt: s.recordedAt,
     motion: s.motion.motion,
+    hand: s.hand,
     videoFileName: s.fileName,
     frameCount: s.frameCount,
     speedKmh: s.speedKmh,
@@ -207,6 +217,7 @@ export async function openSaved(s: Session, id: string): Promise<void> {
     frameCount: h.frameCount,
     plan: h.plan,
     motion: getMotion(h.motion ?? 'pitching'),
+    hand: isHand(h.hand) ? h.hand : 'R',
     fileName: h.videoFileName,
     speedKmh: h.speedKmh,
     memo: h.memo,
@@ -216,5 +227,5 @@ export async function openSaved(s: Session, id: string): Promise<void> {
   } satisfies Partial<Session>)
   s.reps = saved.reps
     .sort((a, b) => a.range[0] - b.range[0])
-    .map((r) => makeRep(s.motion.motion, r.no, r.pose, r.source, null, r.overrides, r.excluded))
+    .map((r) => makeRep(s.motion.motion, s.hand, r.no, r.pose, r.source, null, r.overrides, r.excluded))
 }

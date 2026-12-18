@@ -9,6 +9,7 @@
     .venv\\Scripts\\python detect_events.py stage2 --motion pitching ..\\exports\\889.heavy.f*.pose.json
 
   正解との比較: 上に --truth data\\truth\\889.csv を付ける(stage1 は分割、stage2 はキーフレームを採点する)
+  左投げ・左打ちの動画は --hand L(解析の前に右の形にそろえる。ステップ9b)
 
 出力は画面への表示だけ(個人の動作データなのでファイルには残さない)。
 """
@@ -26,7 +27,7 @@ from formlab.segment import segment_pose, stage2_range
 
 def cmd_stage1(args: argparse.Namespace) -> None:
     cfg = CONFIG
-    pose = load_pose(args.json)
+    pose = load_pose(args.json, args.hand)
     frame_count = int(pose.meta["source"]["frame_count"])
     segs, med, _ = segment_pose(pose, cfg, cfg["segment"]["points"])
     print(f"{args.json.name}: {pose.n} コマ({pose.frame_step}コマごと)、動きの中央値 {med:.0f} px/秒")
@@ -67,7 +68,7 @@ def cmd_stage2(args: argparse.Namespace) -> None:
     found: dict[int, dict[str, int | None]] = {}
     fps = None
     for path in paths:
-        pose = load_pose(path)
+        pose = load_pose(path, args.hand)
         fps = pose.fps_real
         # 基準(手首の速さ最大)は、2段目で前後に足した余白を除いた範囲で探す(1段目の間引きの分だけ広げる)
         kf = detect_keyframes(pose, args.motion, cfg, stage2_search(pose, cfg))
@@ -109,11 +110,13 @@ def main() -> None:
     p1 = sub.add_parser("stage1", help="1段目: 1球ずつの分割")
     p1.add_argument("json", type=Path)
     p1.add_argument("--truth", type=Path)
+    p1.add_argument("--hand", choices=["R", "L"], default="R", help="投げる手・打席(L は左投げ・左打ち)")
     p1.set_defaults(func=cmd_stage1)
     p2 = sub.add_parser("stage2", help="2段目: キーフレームの検出")
     p2.add_argument("json", type=Path, nargs="+", help="範囲ごとの JSON(ワイルドカード可)")
     p2.add_argument("--motion", choices=["pitching", "batting"], required=True)
     p2.add_argument("--truth", type=Path)
+    p2.add_argument("--hand", choices=["R", "L"], default="R", help="投げる手・打席(L は左投げ・左打ち)")
     p2.set_defaults(func=cmd_stage2)
     args = ap.parse_args()
     args.func(args)

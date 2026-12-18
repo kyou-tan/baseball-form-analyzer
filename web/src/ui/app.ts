@@ -5,7 +5,7 @@ import { PoseRunner } from '../pose/pipeline'
 import { nearestFrame, seekTimeForFrame } from '../video/frames'
 import { readMp4Info } from '../video/mp4'
 import { $, persist } from './common'
-import { loadProfile, saveProfile, type Profile } from './profile'
+import { defaultHand, loadProfile, saveProfile, type Profile } from './profile'
 import { newSession, saveHead, type Session } from './session'
 import { mountAnalyze } from './viewAnalyze'
 import { mountCompare } from './viewCompare'
@@ -58,7 +58,7 @@ const TABS: Array<[ViewName, string]> = [
 export function mountApp(root: HTMLElement): void {
   root.innerHTML = `
     <header class="app-head">
-      <h1>野球フォーム解析 <small>投球(右投げ)・打撃(素振り、右打ち)をお手本と比較</small></h1>
+      <h1>野球フォーム解析 <small>投球・打撃(素振り)をお手本と比較</small></h1>
       <nav class="tabs">${TABS.map(([v, l]) => `<button data-view="${v}">${l}</button>`).join('')}</nav>
     </header>
     <div id="saveWarn" class="warn" hidden></div>
@@ -107,10 +107,11 @@ export function mountApp(root: HTMLElement): void {
         stage.video.removeAttribute('src')
         stage.video.load()
       }
-      // 選んだ動作の種類は残す(動画を選び直しても、打撃なら打撃のまま)
+      // 選んだ動作の種類は残す(動画を選び直しても、打撃なら打撃のまま)。左右はプロフィールの値に戻す
       const motion = s.motion
       Object.assign(s, newSession())
       s.motion = motion
+      s.hand = defaultHand(ctx.profile, motion.motion)
     },
     async loadVideo(file) {
       const s = ctx.session
@@ -179,7 +180,10 @@ export function mountApp(root: HTMLElement): void {
   for (const b of root.querySelectorAll<HTMLButtonElement>('.tabs button')) b.addEventListener('click', () => ctx.go(b.dataset.view as ViewName))
   // 身長・体重を読み込んでから最初の画面を出す
   loadProfile()
-    .then((p) => (ctx.profile = p))
+    .then((p) => {
+      ctx.profile = p
+      ctx.session.hand = defaultHand(p, ctx.session.motion.motion)
+    })
     .catch((e: unknown) => persist(Promise.reject(e)))
     .finally(() => ctx.go(currentName))
 }

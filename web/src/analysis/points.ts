@@ -22,6 +22,16 @@ export const R_HEEL = 30
 export const L_FOOT_INDEX = 31
 export const R_FOOT_INDEX = 32
 
+/**
+ * 左右で対になる点の番号(MediaPipe の 33 点。鼻は自分自身)。左投げ・左打ちを右にそろえるとき(ステップ9b)に使う。
+ * 1〜3 左目(内・中・外)⇔ 4〜6 右目。7 以降は奇数が左・偶数が右(7・8 耳、9・10 口、11・12 肩 …)
+ */
+export const MIRROR_POINT: readonly number[] = Array.from({ length: N_POINTS }, (_, j) => {
+  if (j === NOSE) return j
+  if (j <= 6) return j <= 3 ? j + 3 : j - 3
+  return j % 2 === 1 ? j + 1 : j - 1
+})
+
 /** 33点 × n コマの 2D 座標。欠損は NaN */
 export interface Pts {
   n: number
