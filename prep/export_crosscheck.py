@@ -7,6 +7,7 @@
     (ファイルがなければそのテストは飛ばす)
 
 使う動画の JSON: exports/ の 889・890 の 1段目(*.lite.s12)と 2段目(*.heavy.f*。890 の f3924-4476 は除く)。
+2コマごとに推定した2段目(*.heavy.s2.f*。2026-12-19 からのアプリの方式)があれば、補間してからの解析も書き出す。
 体格はダミー(1.80m・80kg)。利用者の身長・体重は使わない。打撃(890)の比較は compare_batting(ステップ8)。
 """
 
@@ -23,7 +24,7 @@ from formlab.compare import (align_rep, compare_features, load_player, mean_moti
                              reference_stats, top_items)
 from formlab.keyframes import detect_keyframes
 from formlab.motions import get_motion
-from formlab.pose_io import L_KNEE, R_WRIST, load_pose
+from formlab.pose_io import L_KNEE, R_WRIST, load_pose, load_stage2
 from formlab.rep import analyze_rep, stage2_search
 from formlab.rotation3d import NO_REFERENCE_DIFF
 from formlab.segment import segment_pose, stage2_range
@@ -98,7 +99,7 @@ def compare_section(reps: list, motion: str, cfg: dict) -> dict:
 
 def main() -> None:
     cfg = CONFIG
-    out: dict = {"stage1": {}, "stage2": {}, "compare": {}, "compare_batting": {}}
+    out: dict = {"stage1": {}, "stage2": {}, "stage2_thinned": {}, "compare": {}, "compare_batting": {}}
 
     for name in ["889.lite.s12.pose.json", "890.lite.s12.pose.json"]:
         pose = load_pose(EXPORTS / name)
@@ -116,10 +117,12 @@ def main() -> None:
         }
 
     reps: dict[str, list] = {"pitching": [], "batting": []}
-    stage2 = sorted(p for p in EXPORTS.glob("*.heavy.f*.pose.json") if p.name not in EXCLUDE)
-    for path in stage2:
+    # 左右反転した動画(890_mirror など)は入れない
+    stage2 = sorted(p for v in ("889", "890") for p in EXPORTS.glob(f"{v}.heavy.f*.pose.json") if p.name not in EXCLUDE)
+    thinned = sorted(p for v in ("889", "890") for p in EXPORTS.glob(f"{v}.heavy.s2.f*.pose.json"))
+    for path in stage2 + thinned:
         motion = "pitching" if path.name.startswith("889") else "batting"
-        pose = load_pose(path)
+        pose = load_stage2(path)
         smooth = clean_points(pose.xy, pose.vis, pose.t_real, cfg, smooth=True)
         kf = detect_keyframes(pose, motion, cfg, stage2_search(pose, cfg))
         item = {
@@ -130,9 +133,12 @@ def main() -> None:
             "smooth_l_knee_y": smooth[:, L_KNEE, 1],
         }
         r = analyze_rep(pose, cfg, motion)
-        reps[motion].append(r)
         item["rep"] = {"scale": r.scale, "direction": r.direction, "index": r.index, "features": r.features}
-        out["stage2"][path.name] = item
+        if path in thinned:
+            out["stage2_thinned"][path.name] = item
+        else:
+            reps[motion].append(r)
+            out["stage2"][path.name] = item
 
     out["compare"] = compare_section(reps["pitching"], "pitching", cfg)
     out["compare_batting"] = compare_section(reps["batting"], "batting", cfg)
@@ -140,7 +146,7 @@ def main() -> None:
     path = OUT / "expected.json"
     path.write_text(json.dumps(clean(out), ensure_ascii=False), encoding="utf-8")
     print(f"書き出しました: {path}({path.stat().st_size / 1e6:.1f} MB)")
-    print(f"  1段目 {len(out['stage1'])} 本、2段目 {len(out['stage2'])} 範囲、比較 投球 {len(reps['pitching'])} 球・打撃 {len(reps['batting'])} スイング")
+    print(f"  1段目 {len(out['stage1'])} 本、2段目 {len(out['stage2'])} 範囲(+ 2コマごと {len(out['stage2_thinned'])})、比較 投球 {len(reps['pitching'])} 球・打撃 {len(reps['batting'])} スイング")
 
 
 if __name__ == "__main__":

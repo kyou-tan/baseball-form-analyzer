@@ -27,7 +27,7 @@ from config import CONFIG  # noqa: E402
 from formlab import plots  # noqa: E402,F401  (日本語フォントの設定)
 from formlab.evaluate import load_truth  # noqa: E402
 from formlab.keyframes import detect_keyframes, velocity  # noqa: E402
-from formlab.pose_io import L_ANKLE, L_HEEL, L_KNEE, L_WRIST, R_WRIST, load_pose  # noqa: E402
+from formlab.pose_io import L_ANKLE, L_HEEL, L_KNEE, L_WRIST, R_WRIST, load_stage2  # noqa: E402
 from formlab.smoothing import clean_points  # noqa: E402
 
 OUT_DIR = Path(__file__).parent / "out" / "keyframes"
@@ -47,7 +47,7 @@ def main() -> None:
     truth = load_truth(args.truth) if args.truth else []
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for path in sorted({Path(p) for pat in args.json for p in (glob.glob(pat) or [pat])}):
-        pose = load_pose(path, args.hand)
+        pose = load_stage2(path, args.hand)
         fps = pose.fps_real
         lo = max(0, int(round(sc["stage2_before_sec"] * fps)) - sc["stage1_frame_step"])
         hi = min(pose.n, pose.n - int(round(sc["stage2_after_sec"] * fps)) + sc["stage1_frame_step"])

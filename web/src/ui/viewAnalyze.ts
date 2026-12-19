@@ -1,5 +1,5 @@
 // 画面2: 解析・確認。設計書「画面設計」F5〜F7。
-//   - 2段解析をブラウザ内で進める(1段目: 動画全体を間引いて lite → 1球ずつに分割、2段目: 各球を全コマ heavy)
+//   - 2段解析をブラウザ内で進める(1段目: 動画全体を間引いて lite → 1球ずつに分割、2段目: 各球を2コマごとに heavy)
 //   - 分割した球の一覧、各球のキーフレーム(投球: 足上げ最高点・足着地・リリース、打撃: 足着地・インパクト)の確認と、
 //     コマ送りでの修正
 //   - 揺れの判定(参考値)と、球の除外・範囲の追加
@@ -7,7 +7,7 @@
 import { CONFIG } from '../analysis/config'
 import { parsePose, toRightHanded } from '../analysis/poseData'
 import { keyEvents, type KeyEvent } from '../analysis/rep'
-import { segmentPose, stage1FrameStep, stage2Range } from '../analysis/segment'
+import { segmentPose, stage1FrameStep, stage2FrameStep, stage2Range } from '../analysis/segment'
 import { stage1Model, stage2Model } from '../pose/pipeline'
 import type { PoseExport } from '../pose/poseExport'
 import { drawSkeleton } from '../pose/skeleton'
@@ -24,12 +24,19 @@ const KF_LABEL: Record<KeyEvent, string> = { peak_knee_height: '足上げ最高�
 /** 自動検出の結果(Keyframes)の項目名 */
 const DETECTED_KEY = { peak_knee_height: 'peakKnee', foot_plant: 'footPlant', ball_release: 'release', impact: 'impact' } as const
 
-/** 書き出し形式の i コマ目の点を、描画用の詰めた配列にする */
-function landmarksAt(data: PoseExport | null, frame: number): Float32Array | null {
+/** 書き出し形式の i コマ目の点を、描画用の詰めた配列にする。between なら、間引いたコマの間は前後から直線で補う(2段目) */
+function landmarksAt(data: PoseExport | null, frame: number, between = false): Float32Array | null {
   if (!data) return null
   const step = data.frame_step ?? 1
   const off = frame - data.range.first_frame
-  if (off < 0 || off % step !== 0) return null
+  if (off < 0) return null
+  const r = off % step
+  if (r !== 0) {
+    if (!between) return null
+    const a = landmarksAt(data, frame - r)
+    const b = landmarksAt(data, frame - r + step)
+    return a && b ? a.map((v, i) => v + ((b[i] - v) * r) / step) : null
+  }
   let fr = data.frames[off / step]
   if (!fr || fr.i !== frame) fr = data.frames.find((x) => x.i === frame)!
   if (!fr?.lm) return null
@@ -282,7 +289,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
       model: stage2Model(),
       first: range[0],
       last: range[1],
-      step: 1,
+      step: stage2FrameStep(s.info!.captureFps ?? s.info!.video.fileFps),
       signal,
       onProgress: (p) => progress(p.done, p.total, label, p.elapsedMs),
     })
@@ -342,7 +349,8 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
       const total = s.plan.length
       log(`2段目のモデル(${stage2Model()})を準備中…(初回は約 31MB のダウンロード)`)
       await ctx.runner.ensure(stage2Model())
-      log(`2段目: 各${U}を全コマ ${stage2Model()} で推定(推論 ${ctx.runner.ready?.delegate})`, true)
+      const step = stage2FrameStep(s.info.captureFps ?? s.info.video.fileFps)
+      log(`2段目: 各${U}を${step > 1 ? ` ${step} コマごとに` : '全コマ'} ${stage2Model()} で推定(推論 ${ctx.runner.ready?.delegate})`, true)
       for (const [k, range] of todo.entries()) {
         const no = total - todo.length + k + 1
         const name = `${no}/${total} ${U}目 #${range[0]}〜#${range[1]}`
@@ -430,7 +438,7 @@ export function mountAnalyze(root: HTMLElement, ctx: AppCtx): View {
       const ov = ctx.stage.overlay
       const c = ov.getContext('2d')!
       c.clearRect(0, 0, ov.width, ov.height)
-      const lm = selected && frame >= selected.range[0] && frame <= selected.range[1] ? landmarksAt(selected.data, frame) : abort ? null : landmarksAt(s.stage1, frame)
+      const lm = selected && frame >= selected.range[0] && frame <= selected.range[1] ? landmarksAt(selected.data, frame, true) : abort ? null : landmarksAt(s.stage1, frame)
       if (lm) drawSkeleton(c, lm, ov.width, ov.height, CONFIG.draw.minVisibility)
       if (selected && !abort) drawInfo(frame)
     },

@@ -67,7 +67,7 @@ export interface PoseExport {
   }
   /** 推定したコマの範囲(両端を含む) */
   range: { first_frame: number; last_frame: number }
-  /** 何コマごとに推定したか(1 = 全コマ。2段解析の1段目は間引く)。無ければ 1 として読む */
+  /** 何コマごとに推定したか(1 = 全コマ。2段解析の1段目と、2026-12-19 からは2段目も間引く)。無ければ 1 として読む */
   frame_step: number
   /** 範囲内で取り出せなかったコマの番号 */
   missing_frames: number[]

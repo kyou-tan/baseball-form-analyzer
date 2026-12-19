@@ -22,7 +22,7 @@ import { CONFIG } from './config'
 import { BATTING, PITCHING, type MotionDef } from './features'
 import { detectKeyframes, type MotionKind } from './keyframes'
 import { L_KNEE, R_WRIST } from './points'
-import { parsePose } from './poseData'
+import { parsePose, parseStage2 } from './poseData'
 import { analyzeRep, stage2Search, type RepAnalysis } from './rep'
 import { segmentPose, stage2Range } from './segment'
 import { cleanPoints } from './smoothing'
@@ -31,7 +31,7 @@ import { applyAnalysisFile, makeRep, newSession, toAnalysisFile, usableReps } fr
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const expectedFiles = import.meta.glob('../../../exports/crosscheck/expected.json', { eager: true, import: 'default' })
-const poseFiles = import.meta.glob(['../../../exports/*.lite.s12.pose.json', '../../../exports/*.heavy.f*.pose.json'], {
+const poseFiles = import.meta.glob(['../../../exports/*.lite.s12.pose.json', '../../../exports/*.heavy.f*.pose.json', '../../../exports/*.heavy.s2.f*.pose.json'], {
   eager: true,
   import: 'default',
 })
@@ -184,6 +184,26 @@ describe.skipIf(!expected)('Python との突き合わせ', () => {
         name,
       ).toEqual({ peak: e.peak_knee, plant: e.foot_plant, release: e.release, impact: e.impact, head: e.wrist_passes_head, anchor: e.anchor, dir: e.direction })
       close(kf.scale, e.scale, 1e-6, `${name} スケール`)
+    }
+  })
+
+  it('2段目を2コマごとに推定したとき: 補間・平滑化・キーフレーム・特徴量が同じ(2026-12-19)', (ctx) => {
+    const list = Object.entries<any>(expected.stage2_thinned ?? {})
+    if (!list.length) ctx.skip() // *.heavy.s2.f* がない環境
+    for (const [name, exp] of list) {
+      const data = byName(name)
+      expect(data.frame_step, name).toBe(2)
+      const pose = parseStage2(data)
+      expect(pose.frame.length, name).toBe(data.range.last_frame - data.range.first_frame + 1)
+      expect(stage2Search(pose)).toEqual(exp.search)
+      const smooth = cleanPoints(pose.xy, pose.vis, pose.tReal, true)
+      closeArray(smooth.x[R_WRIST], exp.smooth_r_wrist_x, 1e-6, `${name} 右手首 x`)
+      closeArray(smooth.y[L_KNEE], exp.smooth_l_knee_y, 1e-6, `${name} 左膝 y`)
+      const r = analyzeRep(pose, exp.motion)
+      close(r.scale, exp.rep.scale, 1e-6, `${name} スケール`)
+      expect(Object.fromEntries(Object.keys(exp.rep.index).map((k) => [k, (r.index as any)[k]])), name).toEqual(exp.rep.index)
+      for (const [k, v] of Object.entries<number | null>(exp.rep.features)) close(r.features[k], v, 1e-6, `${name} ${k}`)
+      expect(r.shake.reference, name).toBe(false)
     }
   })
 

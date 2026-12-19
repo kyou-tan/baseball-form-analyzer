@@ -126,6 +126,44 @@ def parse_pose(data: dict) -> PoseData:
     )
 
 
+def fill_frames(pose: PoseData, last_frame: int) -> PoseData:
+    """間引いて推定した2段目の結果を、間のコマを直線で補って全コマの並びに直す(2026-12-19。web の fillFrames と同じ)。
+
+    - キーフレームの検出は撮影fpsの間隔を前提にしているので、間引いたままでは渡さない(足着地が最大 37 コマずれた)
+    - 両隣のどちらかが人なし・取りこぼしなら、間のコマも欠損にする
+    - 範囲の長さが間引きの倍数でないとき、最後に推定したコマより後ろは欠損にする(コマ数は範囲どおりに保つ)
+    全コマ推定した結果はそのまま返す。
+    """
+    step, m = pose.frame_step, pose.n
+    if step == 1:
+        return pose
+    n = last_frame - int(pose.frame[0]) + 1
+    i = np.arange(n)
+    a, r = i // step, i % step
+    b = np.minimum(a + 1, m - 1)
+    over = i - (m - 1) * step  # 最後に推定したコマより後ろなら正
+
+    def fill(v: np.ndarray, tail: float) -> np.ndarray:
+        shape = (-1,) + (1,) * (v.ndim - 1)
+        w, on, rest = (r / step).reshape(shape), (r == 0).reshape(shape), (over > 0).reshape(shape)
+        return np.where(rest, tail, np.where(on, v[a], v[a] * (1 - w) + v[b] * w))
+
+    src = pose.meta["source"]
+    t_file = fill(pose.t_file, 0.0)
+    t_file[over > 0] = pose.t_file[-1] + over[over > 0] / float(src.get("file_fps") or 30.0)
+    detected = np.where(r == 0, pose.detected[a], pose.detected[a] & pose.detected[b]) & (over <= 0)
+    return replace(pose, frame=pose.frame[0] + i, t_file=t_file, t_real=t_file * float(src["real_time_scale"]),
+                   xy=fill(pose.xy, np.nan), z=fill(pose.z, np.nan),
+                   vis=np.where(detected[:, None], fill(pose.vis, 0.0), 0.0), world=fill(pose.world, np.nan),
+                   detected=detected, meta={**pose.meta, "frame_step": 1})
+
+
+def load_stage2(path: str | Path, hand: str = "R") -> PoseData:
+    """2段目の推定結果(1回分)を読む。間引いて推定したものは全コマの並びに直し、左は右の形にそろえる。"""
+    pose = load_pose(path)
+    return to_right_handed(fill_frames(pose, int(pose.meta["range"]["last_frame"])), hand)
+
+
 def load_pose(path: str | Path, hand: str = "R") -> PoseData:
     """hand = "L"(左投げ・左打ち)なら右の形にそろえて返す(to_right_handed)。"""
     with open(path, encoding="utf-8") as f:

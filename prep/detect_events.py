@@ -21,7 +21,7 @@ import glob
 from pathlib import Path
 
 from config import CONFIG
-from formlab.pose_io import load_pose
+from formlab.pose_io import load_pose, load_stage2
 from formlab.segment import segment_pose, stage2_range
 
 
@@ -68,7 +68,7 @@ def cmd_stage2(args: argparse.Namespace) -> None:
     found: dict[int, dict[str, int | None]] = {}
     fps = None
     for path in paths:
-        pose = load_pose(path, args.hand)
+        pose = load_stage2(path, args.hand)
         fps = pose.fps_real
         # 基準(手首の速さ最大)は、2段目で前後に足した余白を除いた範囲で探す(1段目の間引きの分だけ広げる)
         kf = detect_keyframes(pose, args.motion, cfg, stage2_search(pose, cfg))

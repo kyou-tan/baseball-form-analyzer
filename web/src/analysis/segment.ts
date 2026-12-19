@@ -222,7 +222,7 @@ export function segmentPose(pose: PoseData, points: number[] = CONFIG.segment.po
   return { segments, median, activity: act }
 }
 
-/** 2段目で全コマ推定する範囲(コマ番号、両端を含む)。分割した区間の前 stage2BeforeSec・後 stage2AfterSec */
+/** 2段目で細かく推定する範囲(コマ番号、両端を含む)。分割した区間の前 stage2BeforeSec・後 stage2AfterSec */
 export function stage2Range(seg: Pick<Segment, 'startFrame' | 'endFrame'>, fpsReal: number, frameCount: number): [number, number] {
   const sc = CONFIG.segment
   const first = Math.max(0, seg.startFrame - Math.round(sc.stage2BeforeSec * fpsReal))
@@ -233,4 +233,9 @@ export function stage2Range(seg: Pick<Segment, 'startFrame' | 'endFrame'>, fpsRe
 /** 1段目の間引きのコマ数(撮影fps × 間隔。120fps なら 12) */
 export function stage1FrameStep(fpsReal: number): number {
   return Math.max(1, Math.round(fpsReal * CONFIG.segment.stage1IntervalSec))
+}
+
+/** 2段目の間引きのコマ数(撮影fps × 間隔。120fps なら 2、60fps 以下なら 1 = 全コマ) */
+export function stage2FrameStep(fpsReal: number): number {
+  return Math.max(1, Math.round(fpsReal * CONFIG.segment.stage2IntervalSec))
 }

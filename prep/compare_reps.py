@@ -25,7 +25,7 @@ from config import CONFIG
 from formlab.compare import (align_rep, compare_features, load_player, mean_motion, phase_differences, rank_by_body,
                              reference_stats, top_items)
 from formlab.motions import get_motion
-from formlab.pose_io import load_pose
+from formlab.pose_io import load_stage2
 from formlab.rep import analyze_rep
 
 PREP = Path(__file__).resolve().parent
@@ -60,7 +60,7 @@ def main() -> None:
     reps = []
     for p in paths:
         try:
-            reps.append(analyze_rep(load_pose(p, args.hand), cfg, spec.name))
+            reps.append(analyze_rep(load_stage2(p, args.hand), cfg, spec.name))
         except ValueError as e:
             print(f"{p.name}: 比較から外す({e})")
     if not reps:

@@ -80,6 +80,12 @@ export const CONFIG = {
     stage1Model: 'lite' as PoseModel,
     /** 2段目のモデル(2026-12-16 ステップ3で heavy に決めた。lite では足上げ最高点・インパクトが基準外) */
     stage2Model: 'heavy' as PoseModel,
+    /**
+     * 2段目の推定の間隔(実時間 秒)。撮影120fpsで 2コマごと = 実時間60fps。間のコマは直線で補う(poseData.ts の fillFrames)。
+     * 2026-12-19: 全コマだとスマホで目標(1球30秒)を超えたため。889・890 の 8回分で、キーフレームは基準(±8コマ)内、
+     * 指標の差はお手本の幅の 0.17 倍以内(decisions.md)
+     */
+    stage2IntervalSec: 1 / 60,
     /** 右手首の単発の飛び(A→B→A)とみなす移動量(画像の高さに対する比) */
     despikeJump: 0.05,
     /** 速さをならす移動平均の幅(秒) */

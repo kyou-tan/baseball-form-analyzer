@@ -122,6 +122,57 @@ export function parsePose(data: PoseExport): PoseData {
 }
 
 /**
+ * 間引いて推定した2段目の結果を、間のコマを直線で補って全コマの並びに直す(2026-12-19。Python の fill_frames と同じ)。
+ *   - キーフレームの検出は撮影fpsの間隔を前提にしているので、間引いたままでは渡さない(足着地が最大 37 コマずれた)
+ *   - 両隣のどちらかが人なし・取りこぼしなら、間のコマも欠損にする
+ *   - 範囲の長さが間引きの倍数でないとき、最後に推定したコマより後ろは欠損にする(コマ数は範囲どおりに保つ)
+ * 全コマ推定した結果(frameStep = 1)はそのまま返す
+ */
+export function fillFrames(pose: PoseData, lastFrame: number): PoseData {
+  const step = pose.frameStep
+  if (step === 1) return pose
+  const m = pose.frame.length
+  const first = pose.frame[0]
+  const n = lastFrame - first + 1
+  const dt = 1 / (pose.source.file_fps || 30)
+  const scale = pose.source.real_time_scale
+  const fill = (src: Float64Array, rest: (over: number) => number): Float64Array => {
+    const out = new Float64Array(n)
+    for (let i = 0; i < n; i++) {
+      const a = Math.floor(i / step)
+      const r = i % step
+      if (r === 0) out[i] = src[a]
+      else if (a + 1 < m) out[i] = src[a] * (1 - r / step) + src[a + 1] * (r / step)
+      else out[i] = rest(i - (m - 1) * step)
+    }
+    return out
+  }
+  const coord = (a: Float64Array[]) => a.map((v) => fill(v, () => NaN))
+  const detected = new Uint8Array(n)
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i / step)
+    detected[i] = i % step === 0 ? pose.detected[a] : a + 1 < m ? pose.detected[a] & pose.detected[a + 1] : 0
+  }
+  const tFile = fill(pose.tFile, (over) => pose.tFile[m - 1] + over * dt)
+  return {
+    ...pose,
+    frame: Int32Array.from({ length: n }, (_, i) => first + i),
+    tFile,
+    tReal: tFile.map((t) => t * scale),
+    xy: { n, x: coord(pose.xy.x), y: coord(pose.xy.y) },
+    vis: pose.vis.map((v) => fill(v, () => 0).map((x, i) => (detected[i] ? x : 0))),
+    world: { n, x: coord(pose.world.x), y: coord(pose.world.y), z: coord(pose.world.z) },
+    detected,
+    frameStep: 1,
+  }
+}
+
+/** 2段目の推定結果(1回分)を読む。間引いて推定したものは全コマの並びに直し、左は右の形にそろえる */
+export function parseStage2(data: PoseExport, hand: Hand = 'R'): PoseData {
+  return toRightHanded(fillFrames(parsePose(data), data.range.last_frame), hand)
+}
+
+/**
  * 左投げ・左打ちの推定結果を、右投げ・右打ちの形にそろえる(ステップ9b)。'R' ならそのまま返す。
  *   - 左右の点の名前を入れ替える(左肩 ⇔ 右肩 など)。前足・軸足・投げ腕が右投げと同じ番号になる
  *   - 2D の座標はそのまま。真横から写した像は、体を前後(奥行き)に鏡写しにしても変わらないので、

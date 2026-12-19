@@ -3,7 +3,7 @@
 
 import { getMotion, PITCHING, type MotionDef } from '../analysis/features'
 import type { MotionKind } from '../analysis/keyframes'
-import { isHand, parsePose, toRightHanded, type Hand, type PoseData } from '../analysis/poseData'
+import { isHand, parseStage2, type Hand, type PoseData } from '../analysis/poseData'
 import { analyzeRep, type KeyFrameNumbers, type RepAnalysis } from '../analysis/rep'
 import type { Segment } from '../analysis/segment'
 import type { PoseExport } from '../pose/poseExport'
@@ -22,7 +22,7 @@ export interface RepState {
   range: [number, number]
   source: 'auto' | 'manual'
   data: PoseExport
-  /** data を解析用の配列にして、右投げ・右打ちの形にそろえたもの */
+  /** data を解析用の配列にして(間引いたコマは補って)、右投げ・右打ちの形にそろえたもの */
   pose: PoseData
   overrides: Partial<KeyFrameNumbers>
   excluded: boolean
@@ -80,7 +80,7 @@ export function makeRep(motion: MotionKind, hand: Hand, no: number, data: PoseEx
     range: [data.range.first_frame, data.range.last_frame],
     source,
     data,
-    pose: toRightHanded(parsePose(data), hand),
+    pose: parseStage2(data, hand),
     overrides,
     excluded,
     analysis: null,
@@ -140,8 +140,10 @@ export function applyAnalysisFile(s: Session, f: AnalysisFile): void {
 
 /** 書き出し済みの *.pose.json(1段目 *.s12 と 2段目の範囲ごと)から球を作る(開発・検証用。動作の種類・左右は今選んでいるもの) */
 export function applyPoseFiles(s: Session, files: PoseExport[]): void {
-  const stage2 = files.filter((d) => (d.frame_step ?? 1) === 1).sort((a, b) => a.range.first_frame - b.range.first_frame)
-  s.stage1 = files.find((d) => (d.frame_step ?? 1) > 1) ?? null
+  // 1段目は、動画全体を間引いて推定したもの。2段目も間引くことがある(2026-12-19)ので、範囲で見分ける
+  const isStage1 = (d: PoseExport) => (d.frame_step ?? 1) > 1 && d.range.first_frame === 0 && d.range.last_frame === d.source.frame_count - 1
+  const stage2 = files.filter((d) => !isStage1(d)).sort((a, b) => a.range.first_frame - b.range.first_frame)
+  s.stage1 = files.find(isStage1) ?? null
   s.id = null
   s.createdAt = null
   s.recordedAt = null

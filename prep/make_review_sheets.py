@@ -28,7 +28,7 @@ import numpy as np  # noqa: E402
 from config import CONFIG  # noqa: E402
 from detect_events import load_range_first  # noqa: E402
 from formlab.keyframes import detect_keyframes  # noqa: E402
-from formlab.pose_io import load_pose  # noqa: E402
+from formlab.pose_io import load_stage2  # noqa: E402
 
 plt.rcParams["font.family"] = ["Yu Gothic", "Meiryo", "MS Gothic", "sans-serif"]
 
@@ -130,7 +130,7 @@ def main() -> None:
     for rep, path in enumerate(paths, start=1):
         if reps and rep not in reps:
             continue
-        pose = load_pose(path, args.hand)
+        pose = load_stage2(path, args.hand)
         fps = pose.fps_real
         step1 = sc["stage1_frame_step"]
         lo = max(0, int(round(sc["stage2_before_sec"] * fps)) - step1)
