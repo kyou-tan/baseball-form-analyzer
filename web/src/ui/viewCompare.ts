@@ -88,6 +88,13 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
   let k = 0
   let highlight: number[] = []
   let timer = 0
+  // 動画の再生。video.paused はブラウザの都合でも変わるので、利用者が再生中にしているかは playing で覚える
+  const video = ctx.stage.video
+  let playing = false
+  let startedAt = 0
+  let rewoundAt = 0
+  /** 利用者の操作ではなく再生が止まった理由。次に操作するまで出しておく */
+  let stopNote = ''
 
   // ---- 準備 ----
   async function prepare() {
@@ -326,7 +333,7 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
     const where = ph ? ph.label : first !== null && k < first ? '準備' : last !== null && k > last ? 'フォロースルー' : ''
     const here = a.keyEvents.filter((e) => a.index[e] === k).map((e) => md.keyframes.find((x) => x.id === e)?.label)
     $(root, '#playInfo').textContent = `${cur.rep.no}${U}目 #${cur.rep.pose.frame[k]}  足着地から ${signed(ms, 0)} ms(お手本の時間軸 ${signed(tc * 1000, 0)} ms)  ${where}` +
-      (here.length ? `  【${here.join('・')}】` : '') + (inside ? '' : '  (お手本の範囲の外)')
+      (here.length ? `  【${here.join('・')}】` : '') + (inside ? '' : '  (お手本の範囲の外)') + stopNote
     $<HTMLInputElement>(root, '#seek').value = String(k)
     drawGraphs()
   }
@@ -363,11 +370,12 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
     if (!cur) return
     const speed = Number($<HTMLSelectElement>(root, '#speed').value)
     if (hasVideo) {
-      const v = ctx.stage.video
-      if (!v.paused) return stop()
-      if (k >= cur.rep.pose.frame.length - 1) void setK(0)
-      v.playbackRate = speed
-      void v.play()
+      if (playing) return stop()
+      playing = true
+      stopNote = ''
+      if (k >= cur.rep.pose.frame.length - 1) ctx.seekFrame(cur.rep.range[0])
+      video.playbackRate = speed
+      startVideo()
     } else {
       if (timer) return stop()
       const fps = cur.rep.data.source.file_fps * speed
@@ -387,8 +395,45 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
       timer = requestAnimationFrame(tick)
     }
   }
+  function startVideo() {
+    startedAt = performance.now()
+    video.play().catch((e: unknown) => {
+      // 再生の開始待ちの間に止めた・シークしたときの AbortError は、止まった理由ではない
+      if (playing && (e as DOMException)?.name !== 'AbortError') stopped(String(e))
+    })
+  }
+  /** 1回分の範囲の始めに戻って、再生を続ける(一時停止を挟まない) */
+  function rewind() {
+    rewoundAt = performance.now()
+    ctx.seekFrame(cur!.rep.range[0])
+    // 動画の最後まで行くとブラウザが止めるので、そのときだけ再生し直す
+    if (video.paused) startVideo()
+  }
+  function stopped(reason: string) {
+    stop()
+    stopNote = `  (再生が止められました: ${reason})`
+    draw()
+  }
+  // 1回分の範囲が動画の最後のコマまであるとき(投げてすぐ録画を止めた動画)は、範囲を過ぎたコマが来ないのでここで戻る
+  const onEnded = () => {
+    if (playing && cur) rewind()
+  }
+  // 利用者が止めていないのに止まったとき(ブラウザの都合)は再生し直す。すぐまた止められるなら、あきらめて理由を出す
+  const onPause = () => {
+    if (!playing || !video.paused || video.ended || document.hidden) return
+    if (performance.now() - startedAt > 1000) startVideo()
+    else stopped('ブラウザによる一時停止')
+  }
+  const onVisible = () => {
+    if (playing && !document.hidden && video.paused) startVideo()
+  }
+  video.addEventListener('ended', onEnded)
+  video.addEventListener('pause', onPause)
+  document.addEventListener('visibilitychange', onVisible)
   function stop() {
-    ctx.stage.video.pause()
+    playing = false
+    stopNote = ''
+    video.pause()
     if (timer) cancelAnimationFrame(timer)
     timer = 0
   }
@@ -433,12 +478,9 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
     onFrame(frame) {
       if (!cur) return
       const r = cur.rep
-      // 再生中に1回分の範囲を過ぎたら、その始めに戻る
+      // 再生中に1回分の範囲を過ぎたら、その始めに戻る(戻った直後に届く前のコマでは、もう一度戻らない)
       if (frame > r.range[1] || frame < r.range[0]) {
-        if (!ctx.stage.video.paused) {
-          ctx.stage.video.pause()
-          void setK(0).then(() => void ctx.stage.video.play())
-        }
+        if (playing && !video.seeking && performance.now() - rewoundAt > 500) rewind()
         return
       }
       k = frame - r.range[0]
@@ -446,6 +488,9 @@ export function mountCompare(root: HTMLElement, ctx: AppCtx): View {
     },
     leave() {
       stop()
+      video.removeEventListener('ended', onEnded)
+      video.removeEventListener('pause', onPause)
+      document.removeEventListener('visibilitychange', onVisible)
       ro.disconnect()
       document.removeEventListener('keydown', onKey)
     },

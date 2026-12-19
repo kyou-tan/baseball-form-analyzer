@@ -42,6 +42,8 @@ export interface AppCtx {
   currentFrame(): number
   /** コマ番号 i を表示する */
   showFrame(i: number): Promise<void>
+  /** 再生を止めずに、コマ番号 i へ移る(再生中に頭へ戻すため) */
+  seekFrame(i: number): void
   /** 骨格を描き直す */
   redraw(): void
 }
@@ -150,9 +152,13 @@ export function mountApp(root: HTMLElement): void {
       const idx = Math.max(0, Math.min(info.video.frameCount - 1, i))
       stage.video.pause()
       const seeked = new Promise<void>((r) => stage.video.addEventListener('seeked', () => r(), { once: true }))
-      stage.video.currentTime = seekTimeForFrame(info.video.framePtsSec, info.video.frameDurSec, idx)
+      ctx.seekFrame(idx)
       await seeked
       current?.onFrame?.(idx)
+    },
+    seekFrame(i) {
+      const info = ctx.session.info
+      if (info) stage.video.currentTime = seekTimeForFrame(info.video.framePtsSec, info.video.frameDurSec, i)
     },
     redraw() {
       if (ctx.session.info) current?.onFrame?.(ctx.currentFrame())
