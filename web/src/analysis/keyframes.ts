@@ -9,8 +9,8 @@
 // 座標は平滑化した画像のピクセル座標(y は下が正)、長さはスケール(構えの体幹長)で割る。
 
 import { CONFIG } from './config'
-import { bodyScale } from './normalize'
-import { hipMid, L_FOOT_INDEX, L_HEEL, L_KNEE, L_SHOULDER, L_WRIST, NOSE, R_SHOULDER, R_WRIST, type Pts } from './points'
+import { bodyScale, throwDirection } from './normalize'
+import { L_FOOT_INDEX, L_HEEL, L_KNEE, L_SHOULDER, L_WRIST, NOSE, R_SHOULDER, R_WRIST, type Pts } from './points'
 import type { PoseData } from './poseData'
 import { movingMean } from './segment'
 import { cleanPoints } from './smoothing'
@@ -116,13 +116,6 @@ export function detectKeyframes(pose: PoseData, motion: MotionKind, search?: [nu
   }
   kf.anchor = pose.frame[anchor]
 
-  // 向き: 区間の最初と基準の腰の中点の移動方向
-  const hm = hipMid(xy)
-  const ok: number[] = []
-  for (let i = 0; i <= anchor; i++) if (Number.isFinite(hm.x[i])) ok.push(i)
-  kf.direction = ok.length < 2 || hm.x[ok[ok.length - 1]] >= hm.x[ok[0]] ? 1 : -1
-  const d = kf.direction
-
   // 2. 足着地
   const ankle = lowestPoint(pt(xy, L_HEEL), pt(xy, L_FOOT_INDEX))
   const ankSpeed = movingMean(norm(velocity(ankle, t)).map((v) => v / sc), t, kc.footSpeedSmoothSec)
@@ -149,6 +142,10 @@ export function detectKeyframes(pose: PoseData, motion: MotionKind, search?: [nu
   }
   if (plant === null) kf.notes.push('足着地が見つからない')
   else kf.footPlant = pose.frame[plant]
+
+  // 向き: 足着地(なければ基準)の直前の、腰の中点の移動方向
+  kf.direction = throwDirection(xy, t, plant ?? anchor, CONFIG.smoothing.directionSec) ?? 1
+  const d = kf.direction
 
   // 3. 足上げ最高点
   const end = plant ?? anchor

@@ -8,7 +8,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from .angles import angle_series
-from .normalize import body_scale, facing_direction, motion_energy, normalize
+from .normalize import body_scale, facing_direction, motion_energy, normalize, throw_direction
 from .pose_io import L_ANKLE, L_HIP, L_KNEE, L_SHOULDER, NOSE, R_ANKLE, R_ELBOW, R_HIP, R_SHOULDER, R_WRIST, PoseData
 from .smoothing import clean_points
 
@@ -63,7 +63,7 @@ def analyze(
 
     plant_frame(足着地のコマ番号。detect_keyframes の結果など)を渡すと設計書どおりにする:
       スケール = 範囲の始め(1球の開始直後の構え)〜足着地の間で最も静かな区間の体幹長
-      向き     = 範囲の始め(構え)→ 足着地 の両腰の中点の移動方向
+      向き     = 足着地の direction_sec 秒前 → 足着地 の両腰の中点の移動方向
     渡さないときは簡易版(スケールは範囲全体で探し、向きは範囲の最初と最後で決める)。
     """
     t_all = pose.t_real
@@ -86,10 +86,9 @@ def analyze(
         if plant is None:
             direction = facing_direction(smooth_px, valid[0], valid[-1])
         else:
-            before = valid[valid <= plant]
-            if len(before) < 2:
+            direction = throw_direction(smooth_px, t, plant, cfg["direction_sec"])
+            if direction is None:
                 raise ValueError("足着地より前に腰の位置がありません")
-            direction = facing_direction(smooth_px, before[0], before[-1])
     raw = normalize(raw_px, scale, direction)
     smooth = normalize(smooth_px, scale, direction)
     return Analysis(pose, sl, t, frame, scale, win, direction, raw, smooth, angle_series(raw), angle_series(smooth),

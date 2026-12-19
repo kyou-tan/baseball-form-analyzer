@@ -8,8 +8,8 @@
 import { CONFIG } from './config'
 import { battingFeatures, getMotion, headMove, pitchingFeatures } from './features'
 import { detectKeyframes, type Keyframes, type MotionKind } from './keyframes'
-import { bodyScale, facingDirection, normalize } from './normalize'
-import { L_HIP, R_HIP, type Pts } from './points'
+import { bodyScale, normalize, throwDirection } from './normalize'
+import { type Pts } from './points'
 import type { PoseData } from './poseData'
 import { cleanWorld, mediapipeToObp, rotationFeatures } from './rotation'
 import { cleanPoints } from './smoothing'
@@ -130,10 +130,8 @@ export function analyzeRep(pose: PoseData, motion: MotionKind = 'pitching', over
     throw new Error(`足着地 #${frames.foot_plant} が範囲 #${pose.frame[0]}〜#${pose.frame[pose.frame.length - 1]} の中にありません`)
   }
   const { scale, window } = bodyScale(smoothPx, t, CONFIG.smoothing.scaleWindowSec, 0, plant)
-  const before: number[] = []
-  for (let i = 0; i <= plant; i++) if (!Number.isNaN(smoothPx.x[L_HIP][i]) && !Number.isNaN(smoothPx.x[R_HIP][i])) before.push(i)
-  if (before.length < 2) throw new Error('足着地より前に腰の位置がありません')
-  const direction = facingDirection(smoothPx, before[0], before[before.length - 1])
+  const direction = throwDirection(smoothPx, t, plant, CONFIG.smoothing.directionSec)
+  if (direction === null) throw new Error('足着地より前に腰の位置がありません')
   const xy = normalize(smoothPx, scale, direction)
 
   const index = {} as Record<KeyEvent, number | null>

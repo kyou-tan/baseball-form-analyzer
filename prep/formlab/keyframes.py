@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .normalize import body_scale, hip_mid
+from .normalize import body_scale, throw_direction
 from .pose_io import L_FOOT_INDEX, L_HEEL, L_KNEE, L_SHOULDER, L_WRIST, NOSE, R_SHOULDER, R_WRIST, PoseData
 from .segment import moving_mean
 from .smoothing import clean_points
@@ -128,12 +128,6 @@ def detect_keyframes(pose: PoseData, motion: str, cfg: dict, search: tuple[int, 
         return kf
     kf.anchor = int(pose.frame[anchor])
 
-    # 向き: 区間の最初と基準の腰の中点の移動方向(設計書: 構え→足着地。足着地の前に要るので基準で代える)
-    hm = hip_mid(xy)
-    ok = np.flatnonzero(np.isfinite(hm[: anchor + 1, 0]))
-    kf.direction = 1 if len(ok) < 2 or hm[ok[-1], 0] >= hm[ok[0], 0] else -1
-    d = kf.direction
-
     # 2. 足着地: 基準より前で、左足の低い方の点が基準のときの高さの近くまで下がって止まった最初のコマ
     ankle = lowest_point(xy[:, L_HEEL], xy[:, L_FOOT_INDEX])  # かかととつま先のうち低い方
     ank_speed = np.linalg.norm(velocity(ankle, t), axis=1) / sc
@@ -156,6 +150,10 @@ def detect_keyframes(pose: PoseData, motion: str, cfg: dict, search: tuple[int, 
         kf.notes.append("足着地が見つからない")
     else:
         kf.foot_plant = int(pose.frame[plant])
+
+    # 向き: 足着地(なければ基準)の直前の、腰の中点の移動方向
+    kf.direction = throw_direction(xy, t, plant if plant is not None else anchor, cfg["direction_sec"]) or 1
+    d = kf.direction
 
     # 3. 足上げ最高点: 足着地(なければ基準)より前で、左膝が最も高い(y が最小)コマ
     end = plant if plant is not None else anchor

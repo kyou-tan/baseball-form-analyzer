@@ -64,6 +64,20 @@ export function facingDirection(p: Pts, i0: number, i1: number): 1 | -1 {
   return b >= a ? 1 : -1
 }
 
+/**
+ * 投球方向: 足着地(添字 end)の sec 秒前から足着地までの腰の移動の向き。腰が見えないコマは、その前の見えるコマで代える
+ * (sec 秒前より前に見えるコマがなければ、最初に見えるコマから)。腰が2コマ以上見えなければ null
+ */
+export function throwDirection(p: Pts, t: ArrayLike<number>, end: number, sec: number): 1 | -1 | null {
+  const ok: number[] = []
+  for (let i = 0; i <= end; i++) if (!Number.isNaN(p.x[L_HIP][i]) && !Number.isNaN(p.x[R_HIP][i])) ok.push(i)
+  if (ok.length < 2) return null
+  const last = ok[ok.length - 1]
+  let from = ok[0]
+  for (const i of ok) if (i < last && t[i] <= t[end] - sec) from = i
+  return facingDirection(p, from, last)
+}
+
 /** 両腰の中点を原点にしてスケールで割り、direction = −1 なら x を反転する */
 export function normalize(p: Pts, scale: number, direction: number = 1): Pts {
   const h = hipMid(p)

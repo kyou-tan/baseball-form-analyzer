@@ -25,7 +25,7 @@ import {
 import { CONFIG } from './config'
 import { BATTING, battingFeatures, getMotion, headMove, PITCHING } from './features'
 import { lowestPoint, shoulderTurn, velocity } from './keyframes'
-import { normalize, quietestWindow, trunkLength } from './normalize'
+import { facingDirection, normalize, quietestWindow, throwDirection, trunkLength } from './normalize'
 import { emptyPts, emptyPts3, L_ANKLE, L_HIP, L_KNEE, L_SHOULDER, NOSE, R_ANKLE, R_HIP, R_SHOULDER, type Pts3 } from './points'
 import { cleanWorld, mediapipeToObp, rotationFeatures, rotationSeries, wrapDeg } from './rotation'
 import { KEY_EVENTS, keyEvents, shakeCheck } from './rep'
@@ -143,6 +143,31 @@ describe('正規化・角度', () => {
     const [i0, i1] = quietestWindow(p, t, 0.3)
     expect(i0).toBeGreaterThanOrEqual(60)
     expect(i1).toBeLessThanOrEqual(100)
+  })
+})
+
+describe('投球方向', () => {
+  // 左へ歩いて戻る → 静止 → 右へ踏み込む(足着地 5秒)
+  const t = range(5 * FS + 1, (i) => i / FS)
+  const hips = (f: (x: number) => number) => {
+    const p = emptyPts(t.length)
+    for (const j of [L_HIP, R_HIP]) t.forEach((s, i) => (p.x[j][i] = f(interp(s, [0, 1, 4, 5], [900, 700, 700, 800]))))
+    return p
+  }
+  it('前の球のあとに歩いて戻る途中から範囲が始まっても、投球の動きで決まる(2026-12-19、動画912)', () => {
+    const end = t.length - 1
+    expect(facingDirection(hips((x) => x), 0, end)).toBe(-1) // 範囲の最初からだと逆になる
+    expect(throwDirection(hips((x) => x), t, end, 1)).toBe(1)
+    expect(throwDirection(hips((x) => 1920 - x), t, end, 1)).toBe(-1)
+  })
+  it('腰が見えないコマは前の見えるコマで代える。1秒より短い範囲・見えないときも決まりどおり', () => {
+    const end = t.length - 1
+    const p = hips((x) => x)
+    for (let i = 3.5 * FS; i < 4.5 * FS; i++) p.x[L_HIP][i] = NaN
+    expect(throwDirection(p, t, end, 1)).toBe(1)
+    expect(throwDirection(hips((x) => x), t, end, 99)).toBe(-1) // 範囲が足りなければ最初に見えるコマから
+    const none = hips(() => NaN)
+    expect(throwDirection(none, t, end, 1)).toBeNull()
   })
 })
 

@@ -5,7 +5,7 @@ import pytest
 
 from config import CONFIG
 from formlab.angles import elbow_height, joint_angle, trunk_tilt
-from formlab.normalize import body_scale, facing_direction, normalize, quietest_window, trunk_length
+from formlab.normalize import body_scale, facing_direction, normalize, quietest_window, throw_direction, trunk_length
 from formlab.pose_io import L_HIP, L_SHOULDER, R_ELBOW, R_HIP, R_SHOULDER, parse_pose
 from formlab.smoothing import clean_points, interpolate_gaps, mask_low_visibility, one_euro
 
@@ -152,6 +152,26 @@ def test_body_scale_and_normalize():
     nxy = normalize(xy, scale)
     assert np.allclose((nxy[:, L_HIP] + nxy[:, R_HIP]) / 2, 0)  # 腰の中点が原点
     assert np.allclose(nxy[:, L_SHOULDER, 1], -1.0)  # 肩は 1 スケール上(y は下が正)
+
+
+def test_throw_direction_ignores_walking_back():
+    """前の球のあとに右から歩いて戻る途中から範囲が始まっても、向きは投球の動きで決まる(2026-12-19、動画912)。"""
+    t = np.arange(0, 5, 1 / 120)
+    hip_x = np.interp(t, [0, 1, 4, 5], [900, 700, 700, 800])  # 左へ歩いて戻る → 静止 → 右へ踏み込む(足着地 5秒)
+    xy = np.zeros((len(t), 33, 2))
+    xy[:, :, 0] = hip_x[:, None]
+    end = len(t) - 1
+    assert facing_direction(xy, 0, end) == -1  # 範囲の最初からだと逆になる
+    assert throw_direction(xy, t, end, 1.0) == 1
+    mirrored = xy.copy()
+    mirrored[..., 0] = 1920 - mirrored[..., 0]
+    assert throw_direction(mirrored, t, end, 1.0) == -1
+    # 1秒前のあたりで腰が見えなくても、その前の見えるコマを使う
+    xy[int(3.5 * 120) : int(4.5 * 120)] = np.nan
+    assert throw_direction(xy, t, end, 1.0) == 1
+    # 1秒より短い範囲は最初に見えるコマから。腰が見えなければ None
+    assert throw_direction(xy[-30:], t[-30:], 29, 1.0) == 1
+    assert throw_direction(np.full((30, 33, 2), np.nan), t[:30], 29, 1.0) is None
 
 
 def test_facing_direction_and_mirror():

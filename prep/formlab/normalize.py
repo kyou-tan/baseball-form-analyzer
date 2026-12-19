@@ -89,6 +89,19 @@ def facing_direction(xy: np.ndarray, i0: int, i1: int) -> int:
     return 1 if b >= a else -1
 
 
+def throw_direction(xy: np.ndarray, t: np.ndarray, end: int, sec: float) -> int | None:
+    """投球方向: 足着地(添字 end)の sec 秒前から足着地までの腰の移動の向き。
+
+    腰が見えないコマは、その前の見えるコマで代える(sec 秒前より前に見えるコマがなければ、最初に見えるコマから)。
+    腰が2コマ以上見えなければ None。
+    """
+    ok = np.flatnonzero(~np.isnan(hip_mid(xy[: end + 1])[:, 0]))
+    if len(ok) < 2:
+        return None
+    early = [i for i in ok[:-1] if t[i] <= t[end] - sec]
+    return facing_direction(xy, early[-1] if early else ok[0], ok[-1])
+
+
 def normalize(xy: np.ndarray, scale: float, direction: int = 1) -> np.ndarray:
     """両腰の中点を原点にしてスケールで割り、direction=-1 なら x を反転する。y は下が正のまま。"""
     out = (xy - hip_mid(xy)[:, None, :]) / scale
