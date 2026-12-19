@@ -26,6 +26,6 @@
     { "id": "foot_plant_to_impact_ms", "label": "足着地からインパクトまでの時間", "unit": "ms", "mode": "reference", "joints": [] },
     { "id": "pelvis_rotation@foot_plant", "label": "骨盤の開き(足着地、3D 推定)", "unit": "度", "mode": "reference", "noReferenceDiff": true, "joints": [23, 24] },
     { "id": "shoulder_rotation@foot_plant", "label": "肩の開き(足着地、3D 推定)", "unit": "度", "mode": "reference", "noReferenceDiff": true, "joints": [11, 12] },
-    { "id": "hip_shoulder_separation@foot_plant", "label": "骨盤と肩の捻じれ(足着地、3D 推定)", "unit": "度", "mode": "reference", "joints": [11, 12, 23, 24] }
+    { "id": "hip_shoulder_separation@foot_plant", "label": "骨盤と肩の捻じれ(足着地、3D 推定)", "unit": "度", "mode": "reference", "noReferenceDiff": true, "joints": [11, 12, 23, 24] }
   ]
 }

@@ -136,7 +136,7 @@ def compare_features(rep_features: list[dict[str, float]], ref: dict[str, RefSta
         own_mean, own_sd, n = _nan_stats(vals, ddof=1)
         rs = ref[k]
         z = (own_mean - rs.mean) / rs.sd if rs.sd and math.isfinite(rs.sd) and rs.sd > 0 else math.nan
-        if k in NO_REFERENCE_DIFF:  # 3D の開き(ステップ9a のレビュー): お手本との差は出さない
+        if k in NO_REFERENCE_DIFF:  # 3D の開き・捻じれ(ステップ9a・9b のレビュー): お手本との差は出さない
             z = math.nan
         r = (correlations.get(k) or {}).get("r")
         r = math.nan if r is None else float(r)

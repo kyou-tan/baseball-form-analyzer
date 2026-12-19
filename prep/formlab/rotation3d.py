@@ -36,11 +36,13 @@ ROTATION_FEATURES: dict[str, tuple[str, str, str]] = {
     "shoulder_rotation@foot_plant": ("肩の開き(足着地、3D 推定)", "度", "reference"),
     "hip_shoulder_separation@foot_plant": ("骨盤と肩の捻じれ(足着地、3D 推定)", "度", "reference"),
 }
-# お手本との差(z・差あり/差なし)を出さない指標(2026-12-18 ステップ9a のレビュー、利用者の判断)。
-# OBP の投球では、足着地の前後 ±33ms で骨盤の開きが約 42°・肩の開きが約 50° 変わる(捻じれは約 8°)。アプリの足着地の検出と
-# OBP のイベントの差は 10〜90% で −53〜+11ms あるので、お手本との差が時刻のずれで決まってしまう。自分の値どうしの比較に使う
-NO_REFERENCE_DIFF: frozenset[str] = frozenset({"pelvis_rotation@foot_plant", "shoulder_rotation@foot_plant"})
-NO_REFERENCE_DIFF_NOTE = "お手本との差は出さない(足着地の時刻のずれに敏感)"
+# お手本との差(z・差あり/差なし)を出さない指標(ステップ9a・9b のレビュー、利用者の判断)。自分の値どうしの比較に使う。
+# 3つ共通の理由(2026-12-19): MediaPipe の奥行きの推定に一定の向きの偏りがあり、889 を左右反転して解析すると、本来は同じになるはずの
+# 捻じれが約 50° 変わって符号も逆になった。お手本との差(自分の投球で約 −24°)は、この偏りで説明できる大きさ。
+# 開きだけの理由(2026-12-18): OBP の投球では、足着地の前後 ±33ms で骨盤の開きが約 42°・肩の開きが約 50° 変わる(捻じれは約 8°)。アプリの足着地の検出と
+# OBP のイベントの差は 10〜90% で −53〜+11ms あるので、お手本との差が時刻のずれで決まってしまう
+NO_REFERENCE_DIFF: frozenset[str] = frozenset(ROTATION_FEATURES)
+NO_REFERENCE_DIFF_NOTE = "お手本との差は出さない(3D の奥行きの推定に偏りがある)"
 # 使う点(右投げ・右打ちにそろえた MediaPipe の番号)
 ROTATION_POINTS = (L_SHOULDER, R_SHOULDER, L_HIP, R_HIP)
 

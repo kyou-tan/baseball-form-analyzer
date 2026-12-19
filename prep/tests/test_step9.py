@@ -122,12 +122,12 @@ def test_rotation_features_in_feature_lists():
     assert f["shoulder_rotation@foot_plant"] == pytest.approx(0)
 
 
-def test_openings_have_no_reference_diff():
-    """骨盤・肩の開きはお手本との差(z)を出さない。捻じれは出す(ステップ9a のレビュー)。"""
+def test_3d_features_have_no_reference_diff():
+    """3D の開き・捻じれはお手本との差(z)を出さない(ステップ9a・9b のレビュー)。"""
     from formlab.compare import RefStat, compare_features
     from formlab.rotation3d import NO_REFERENCE_DIFF, NO_REFERENCE_DIFF_NOTE
 
-    assert NO_REFERENCE_DIFF == {"pelvis_rotation@foot_plant", "shoulder_rotation@foot_plant"}
+    assert NO_REFERENCE_DIFF == {"pelvis_rotation@foot_plant", "shoulder_rotation@foot_plant", "hip_shoulder_separation@foot_plant"}
     feats = {k: 10.0 for k in PITCHING.features}
     ref = {k: RefStat(mean=0.0, sd=5.0, n_mean=5, n_width=20) for k in PITCHING.features}
     comps = {c.key: c for c in compare_features([feats, feats], ref, {}, CONFIG, PITCHING)}
@@ -135,4 +135,4 @@ def test_openings_have_no_reference_diff():
         assert math.isnan(comps[k].z) and not comps[k].no_diff
         assert NO_REFERENCE_DIFF_NOTE in comps[k].notes
         assert comps[k].own_mean == pytest.approx(10.0)
-    assert comps["hip_shoulder_separation@foot_plant"].z == pytest.approx(2.0)
+    assert comps["trunk_tilt@foot_plant"].z == pytest.approx(2.0)  # 2D の指標はこれまでどおり z を出す

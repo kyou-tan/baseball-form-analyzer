@@ -143,14 +143,14 @@ export function compareFeatures(
     const vals = repFeatures.map((f) => (k in f ? f[k] : NaN))
     const own = nanStats(vals, 1)
     const rs = ref[k]
-    // 3D の開き(ステップ9a のレビュー)は、お手本との差を出さない
+    // 3D の開き・捻じれ(ステップ9a・9b のレビュー)は、お手本との差を出さない
     const z = !def.noReferenceDiff && rs.sd && Number.isFinite(rs.sd) && rs.sd > 0 ? (own.mean - rs.mean) / rs.sd : NaN
     const rRaw = correlations[k]?.r
     const r = rRaw === null || rRaw === undefined ? NaN : rRaw
     const rankable = def.mode === 'numeric' && Number.isFinite(r) && Math.abs(r) >= cc.minAbsR && Number.isFinite(z)
     const notes: string[] = []
     if (own.n < vals.length) notes.push(`${vals.length - own.n}${counter}で測れない`)
-    if (def.noReferenceDiff) notes.push('お手本との差は出さない(足着地の時刻のずれに敏感)')
+    if (def.noReferenceDiff) notes.push('お手本との差は出さない(3D の奥行きの推定に偏りがある)')
     const repeatIssue = Number.isFinite(own.sd) && Number.isFinite(rs.sd) && own.sd > cc.repeatSdRatio * rs.sd
     const c: FeatureComparison = {
       def,
